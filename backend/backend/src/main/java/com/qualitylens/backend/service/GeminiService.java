@@ -54,12 +54,12 @@ public class GeminiService {
                                     "parts", new Object[]{
                                             Map.of("text", prompt)
                                     }
-                            )
+                                )
                     }
             );
 
             String response = restClient.post()
-                    .uri("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                    .uri("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
                     .header("x-goog-api-key", apiKey)
                     .header("Content-Type", "application/json")
                     .body(requestBody)
