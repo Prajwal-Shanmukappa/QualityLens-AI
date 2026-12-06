@@ -9,6 +9,12 @@ import java.util.regex.Pattern;
 @Service
 public class CoaAnalysisService {
 
+    private final GeminiService geminiService;
+
+    public CoaAnalysisService(GeminiService geminiService) {
+        this.geminiService = geminiService;
+    }
+
     private static final List<String> PARAMETERS = Arrays.asList(
             "Assay",
             "pH",
@@ -54,27 +60,27 @@ public class CoaAnalysisService {
     public Map<String, Object> analyzeText(String extractedText) {
 
         Map<String, Object> analysis = new LinkedHashMap<>();
-
         List<Map<String, Object>> results = new ArrayList<>();
 
         if (extractedText == null || extractedText.trim().isEmpty()) {
-
             analysis.put("overallStatus", "REVIEW");
             analysis.put("totalParameters", 0);
             analysis.put("passCount", 0);
             analysis.put("failCount", 0);
             analysis.put("reviewCount", 0);
             analysis.put("parameters", results);
+            analysis.put(
+                    "aiSummary",
+                    "No readable text was extracted from the uploaded PDF."
+            );
 
             return analysis;
         }
 
         String normalizedText = normalizeText(extractedText);
-
         String[] lines = normalizedText.split("\\r?\\n");
 
         for (String parameter : PARAMETERS) {
-
             Map<String, Object> parameterResult =
                     analyzeParameter(parameter, lines);
 
@@ -88,7 +94,6 @@ public class CoaAnalysisService {
         int reviewCount = 0;
 
         for (Map<String, Object> result : results) {
-
             String status = String.valueOf(result.get("status"));
 
             if ("PASS".equals(status)) {
@@ -119,11 +124,21 @@ public class CoaAnalysisService {
         analysis.put("reviewCount", reviewCount);
         analysis.put("parameters", results);
 
+        // Send the extracted PDF text to Gemini and add its summary.
+        try {
+            String aiSummary = geminiService.analyzeText(extractedText);
+            analysis.put("aiSummary", aiSummary);
+        } catch (Exception e) {
+            analysis.put(
+                    "aiSummary",
+                    "AI analysis is currently unavailable. Please check the backend logs and Gemini API configuration."
+            );
+        }
+
         return analysis;
     }
 
     private String normalizeText(String text) {
-
         return text
                 .replace('\u00A0', ' ')
                 .replace("−", "-")
@@ -139,13 +154,10 @@ public class CoaAnalysisService {
             String parameter,
             String[] lines
     ) {
-
         int matchingIndex = -1;
 
         for (int i = 0; i < lines.length; i++) {
-
             if (containsParameter(lines[i], parameter)) {
-
                 matchingIndex = i;
                 break;
             }
@@ -155,36 +167,25 @@ public class CoaAnalysisService {
             return null;
         }
 
-        /*
-         * Collect nearby lines because PDF tables sometimes
-         * separate the parameter, specification and result.
-         */
-
         StringBuilder context = new StringBuilder();
 
         int start = Math.max(0, matchingIndex - 1);
         int end = Math.min(lines.length - 1, matchingIndex + 2);
 
         for (int i = start; i <= end; i++) {
-
             context.append(lines[i]).append(" ");
         }
 
         String contextText = context.toString().trim();
 
-        String specification =
-                extractSpecification(contextText);
-
-        String resultValue =
-                extractResultValue(contextText, specification);
+        String specification = extractSpecification(contextText);
+        String resultValue = extractResultValue(contextText, specification);
 
         String status = "REVIEW";
-
         String explanation =
                 "Specification or measured value could not be identified.";
 
         if (specification != null && resultValue != null) {
-
             status = compareResult(resultValue, specification);
 
             explanation = generateExplanation(
@@ -198,21 +199,14 @@ public class CoaAnalysisService {
         Map<String, Object> result = new LinkedHashMap<>();
 
         result.put("parameter", parameter);
-
         result.put(
                 "specification",
-                specification != null
-                        ? specification
-                        : "Not identified"
+                specification != null ? specification : "Not identified"
         );
-
         result.put(
                 "result",
-                resultValue != null
-                        ? resultValue
-                        : "Not identified"
+                resultValue != null ? resultValue : "Not identified"
         );
-
         result.put("status", status);
         result.put("explanation", explanation);
         result.put("sourceLine", contextText);
@@ -220,15 +214,10 @@ public class CoaAnalysisService {
         return result;
     }
 
-    private boolean containsParameter(
-            String line,
-            String parameter
-    ) {
-
+    private boolean containsParameter(String line, String parameter) {
         String lowerLine = line.toLowerCase();
 
         switch (parameter) {
-
             case "Assay":
                 return Pattern.compile("\\bassay\\b")
                         .matcher(lowerLine)
@@ -282,50 +271,27 @@ public class CoaAnalysisService {
     }
 
     private String extractSpecification(String text) {
-
-        /*
-         * NMT / Maximum
-         */
-
         Matcher nmtMatcher = NMT_PATTERN.matcher(text);
 
         if (nmtMatcher.find()) {
-
             return nmtMatcher.group();
         }
-
-        /*
-         * NLT / Minimum
-         */
 
         Matcher nltMatcher = NLT_PATTERN.matcher(text);
 
         if (nltMatcher.find()) {
-
             return nltMatcher.group();
         }
 
-        /*
-         * Mathematical comparator
-         */
-
-        Matcher comparatorMatcher =
-                COMPARATOR_PATTERN.matcher(text);
+        Matcher comparatorMatcher = COMPARATOR_PATTERN.matcher(text);
 
         if (comparatorMatcher.find()) {
-
             return comparatorMatcher.group();
         }
 
-        /*
-         * Numeric range
-         */
-
-        Matcher rangeMatcher =
-                RANGE_PATTERN.matcher(text);
+        Matcher rangeMatcher = RANGE_PATTERN.matcher(text);
 
         if (rangeMatcher.find()) {
-
             return rangeMatcher.group();
         }
 
@@ -336,33 +302,16 @@ public class CoaAnalysisService {
             String text,
             String specification
     ) {
-
-        /*
-         * First: explicitly labeled result.
-         *
-         * Example:
-         * Result: 99.5
-         */
-
-        Matcher resultMatcher =
-                RESULT_PATTERN.matcher(text);
+        Matcher resultMatcher = RESULT_PATTERN.matcher(text);
 
         if (resultMatcher.find()) {
-
             return resultMatcher.group(1);
         }
 
-        /*
-         * Find all numbers in the context.
-         */
-
         List<String> numbers = new ArrayList<>();
-
-        Matcher numberMatcher =
-                NUMBER_PATTERN.matcher(text);
+        Matcher numberMatcher = NUMBER_PATTERN.matcher(text);
 
         while (numberMatcher.find()) {
-
             numbers.add(numberMatcher.group());
         }
 
@@ -370,45 +319,27 @@ public class CoaAnalysisService {
             return null;
         }
 
-        /*
-         * Remove numbers that belong to the specification.
-         */
-
         List<String> specificationNumbers = new ArrayList<>();
 
         if (specification != null) {
-
             Matcher specificationMatcher =
                     NUMBER_PATTERN.matcher(specification);
 
             while (specificationMatcher.find()) {
-
-                specificationNumbers.add(
-                        specificationMatcher.group()
-                );
+                specificationNumbers.add(specificationMatcher.group());
             }
         }
 
         List<String> candidateNumbers = new ArrayList<>();
 
         for (String number : numbers) {
-
             if (!specificationNumbers.contains(number)) {
-
                 candidateNumbers.add(number);
             }
         }
 
-        /*
-         * The final remaining number is generally
-         * the measured result in a CoA table.
-         */
-
         if (!candidateNumbers.isEmpty()) {
-
-            return candidateNumbers.get(
-                    candidateNumbers.size() - 1
-            );
+            return candidateNumbers.get(candidateNumbers.size() - 1);
         }
 
         return null;
@@ -418,9 +349,7 @@ public class CoaAnalysisService {
             String result,
             String specification
     ) {
-
         try {
-
             double actual = Double.parseDouble(result);
 
             String spec = specification
@@ -430,19 +359,11 @@ public class CoaAnalysisService {
                     .replace("MAXIMUM", "MAX")
                     .replace("MINIMUM", "MIN");
 
-            /*
-             * RANGE
-             * Example: 98 - 102
-             */
-
-            Matcher rangeMatcher =
-                    RANGE_PATTERN.matcher(spec);
+            Matcher rangeMatcher = RANGE_PATTERN.matcher(spec);
 
             if (rangeMatcher.find()) {
-
                 double minimum =
                         Double.parseDouble(rangeMatcher.group(1));
-
                 double maximum =
                         Double.parseDouble(rangeMatcher.group(2));
 
@@ -451,79 +372,56 @@ public class CoaAnalysisService {
                         : "FAIL";
             }
 
-            /*
-             * NMT / MAXIMUM
-             */
-
             Matcher nmtMatcher = Pattern.compile(
                     "(NMT|MAX|NOT MORE THAN)\\s*[:=]?\\s*(-?\\d+(?:\\.\\d+)?)"
             ).matcher(spec);
 
             if (nmtMatcher.find()) {
-
                 double maximum =
                         Double.parseDouble(nmtMatcher.group(2));
 
-                return actual <= maximum
-                        ? "PASS"
-                        : "FAIL";
+                return actual <= maximum ? "PASS" : "FAIL";
             }
-
-            /*
-             * NLT / MINIMUM
-             */
 
             Matcher nltMatcher = Pattern.compile(
                     "(NLT|MIN|NOT LESS THAN)\\s*[:=]?\\s*(-?\\d+(?:\\.\\d+)?)"
             ).matcher(spec);
 
             if (nltMatcher.find()) {
-
                 double minimum =
                         Double.parseDouble(nltMatcher.group(2));
 
-                return actual >= minimum
-                        ? "PASS"
-                        : "FAIL";
+                return actual >= minimum ? "PASS" : "FAIL";
             }
 
-            /*
-             * Comparator symbols
-             */
-
-            Matcher symbolMatcher =
-                    COMPARATOR_PATTERN.matcher(spec);
+            Matcher symbolMatcher = COMPARATOR_PATTERN.matcher(spec);
 
             if (symbolMatcher.find()) {
-
-                String operator =
-                        symbolMatcher.group(1);
-
+                String operator = symbolMatcher.group(1);
                 double limit =
                         Double.parseDouble(symbolMatcher.group(2));
 
                 switch (operator) {
-
                     case "<":
+                        return actual < limit ? "PASS" : "FAIL";
+
                     case "<=":
                     case "≤":
-
-                        return actual <= limit
-                                ? "PASS"
-                                : "FAIL";
+                        return actual <= limit ? "PASS" : "FAIL";
 
                     case ">":
+                        return actual > limit ? "PASS" : "FAIL";
+
                     case ">=":
                     case "≥":
+                        return actual >= limit ? "PASS" : "FAIL";
 
-                        return actual >= limit
-                                ? "PASS"
-                                : "FAIL";
+                    default:
+                        return "REVIEW";
                 }
             }
 
         } catch (Exception e) {
-
             return "REVIEW";
         }
 
@@ -536,9 +434,7 @@ public class CoaAnalysisService {
             String specification,
             String status
     ) {
-
         if ("PASS".equals(status)) {
-
             return parameter
                     + " result "
                     + result
@@ -548,7 +444,6 @@ public class CoaAnalysisService {
         }
 
         if ("FAIL".equals(status)) {
-
             return parameter
                     + " result "
                     + result

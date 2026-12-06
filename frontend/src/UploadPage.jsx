@@ -7,7 +7,6 @@ export default function UploadPage({ onBack }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  // ANALYZE DOCUMENT
   const handleAnalyze = async () => {
     if (!file) {
       setError("Please select a PDF file.");
@@ -19,17 +18,13 @@ export default function UploadPage({ onBack }) {
     setResult(null);
 
     try {
-      // API CALL
       const responseData = await analyzeCoA(file);
 
       if (responseData.success === false) {
-        throw new Error(
-          responseData.message || "Analysis failed."
-        );
+        throw new Error(responseData.message || "Analysis failed.");
       }
 
-      const qualityAnalysis =
-        responseData.qualityAnalysis || {};
+      const qualityAnalysis = responseData.qualityAnalysis || {};
 
       const overallStatus =
         responseData.overallStatus ||
@@ -56,38 +51,27 @@ export default function UploadPage({ onBack }) {
         qualityAnalysis.reviewCount ??
         0;
 
-      // CREATE RECORD
       const newRecord = {
         id: Date.now(),
-
         filename: file.name,
         fileName: file.name,
         name: file.name,
-
         date: new Date().toLocaleString(),
         timestamp: new Date().toISOString(),
-
         overallStatus,
         status: overallStatus,
-
         totalParameters,
         passCount,
         failCount,
         reviewCount,
-
         supplier: responseData.supplier || "Not detected",
         batchNumber: responseData.batchNumber || "Not detected",
-
         qualityAnalysis,
-
         parameters: qualityAnalysis.parameters || [],
-
         extractedText: responseData.extractedText || "",
-
         result: responseData,
       };
 
-      // SAVE TO LOCAL STORAGE
       let existingRecords = [];
 
       try {
@@ -105,7 +89,6 @@ export default function UploadPage({ onBack }) {
         JSON.stringify(existingRecords)
       );
 
-      // DISPLAY RESULT
       setResult({
         ...responseData,
         overallStatus,
@@ -115,7 +98,6 @@ export default function UploadPage({ onBack }) {
         reviewCount,
         qualityAnalysis,
       });
-
     } catch (err) {
       console.error("Analysis error:", err);
 
@@ -124,20 +106,17 @@ export default function UploadPage({ onBack }) {
           ? "Cannot connect to the backend. Please try again. The Render server may be waking up."
           : err.message
       );
-
     } finally {
       setLoading(false);
     }
   };
 
-  // RESET
   const handleReset = () => {
     setFile(null);
     setResult(null);
     setError("");
   };
 
-  // DATA
   const analysis = result?.qualityAnalysis || {};
   const parameters = analysis.parameters || [];
 
@@ -146,7 +125,6 @@ export default function UploadPage({ onBack }) {
     analysis?.overallStatus ||
     "REVIEW";
 
-  // STATUS COLORS
   const getStatusColor = (status) => {
     if (status === "PASS") return "#16a34a";
     if (status === "FAIL") return "#dc2626";
@@ -165,34 +143,30 @@ export default function UploadPage({ onBack }) {
     return "⚠";
   };
 
+  // Gemini may return the summary at either response location.
+  const aiSummary =
+    result?.aiSummary ||
+    result?.qualityAnalysis?.aiSummary ||
+    "";
+
   return (
     <div className="module-page">
-
       {/* HEADER */}
-
       <div className="module-header">
-
-        <button
-          className="back-button"
-          onClick={onBack}
-        >
+        <button className="back-button" onClick={onBack}>
           ← Back to Dashboard
         </button>
 
         <div className="module-title">
           <h1>AI CoA Analysis</h1>
-
           <p>
             Upload and analyze Certificate of Analysis documents
           </p>
         </div>
-
       </div>
 
       <div className="upload-container">
-
         {/* UPLOAD SECTION */}
-
         {!result && (
           <>
             <h2>Upload Certificate of Analysis</h2>
@@ -212,7 +186,6 @@ export default function UploadPage({ onBack }) {
                 background: "#f8fafc",
               }}
             >
-
               <div
                 style={{
                   fontSize: "50px",
@@ -223,22 +196,18 @@ export default function UploadPage({ onBack }) {
               </div>
 
               <h3>Select your CoA PDF</h3>
-
               <p>Supported format: PDF</p>
 
               <input
                 type="file"
                 accept=".pdf,application/pdf"
                 onChange={(event) => {
-                  const selectedFile =
-                    event.target.files[0];
+                  const selectedFile = event.target.files[0];
 
                   if (selectedFile) {
                     const isPDF =
                       selectedFile.type === "application/pdf" ||
-                      selectedFile.name
-                        .toLowerCase()
-                        .endsWith(".pdf");
+                      selectedFile.name.toLowerCase().endsWith(".pdf");
 
                     if (!isPDF) {
                       setError("Please select a valid PDF file.");
@@ -285,13 +254,11 @@ export default function UploadPage({ onBack }) {
                   ? "🤖 Analyzing Document..."
                   : "✨ Analyze with AI"}
               </button>
-
             </div>
           </>
         )}
 
         {/* ERROR */}
-
         {error && (
           <div
             style={{
@@ -308,7 +275,6 @@ export default function UploadPage({ onBack }) {
         )}
 
         {/* LOADING */}
-
         {loading && (
           <div
             style={{
@@ -320,9 +286,7 @@ export default function UploadPage({ onBack }) {
               color: "#1d4ed8",
             }}
           >
-            <h3>
-              🤖 CertiVerify AI is analyzing your document
-            </h3>
+            <h3>🤖 CertiVerify AI is analyzing your document</h3>
 
             <p>
               Extracting PDF information and checking
@@ -332,7 +296,6 @@ export default function UploadPage({ onBack }) {
         )}
 
         {/* ANALYSIS RESULTS */}
-
         {result && (
           <div
             style={{
@@ -342,9 +305,7 @@ export default function UploadPage({ onBack }) {
               gap: "25px",
             }}
           >
-
             {/* REPORT HEADER */}
-
             <div
               style={{
                 background: "white",
@@ -354,7 +315,6 @@ export default function UploadPage({ onBack }) {
                 border: "1px solid #e2e8f0",
               }}
             >
-
               <div
                 style={{
                   display: "flex",
@@ -364,7 +324,6 @@ export default function UploadPage({ onBack }) {
                   gap: "15px",
                 }}
               >
-
                 <div>
                   <h2 style={{ margin: "0 0 10px 0" }}>
                     Analysis Report
@@ -392,7 +351,6 @@ export default function UploadPage({ onBack }) {
                 >
                   {getStatusIcon(status)} {status}
                 </div>
-
               </div>
 
               <div
@@ -407,11 +365,9 @@ export default function UploadPage({ onBack }) {
                   🤖 {result.message || "Analysis completed."}
                 </p>
               </div>
-
             </div>
 
             {/* STATISTICS */}
-
             <div
               style={{
                 display: "grid",
@@ -420,7 +376,6 @@ export default function UploadPage({ onBack }) {
                 gap: "15px",
               }}
             >
-
               <div
                 style={{
                   padding: "25px",
@@ -522,11 +477,9 @@ export default function UploadPage({ onBack }) {
                   Requires verification
                 </p>
               </div>
-
             </div>
 
             {/* DOCUMENT INFORMATION */}
-
             <div
               style={{
                 background: "white",
@@ -535,7 +488,6 @@ export default function UploadPage({ onBack }) {
                 border: "1px solid #e2e8f0",
               }}
             >
-
               <h2>📋 Document Information</h2>
 
               <div
@@ -547,75 +499,44 @@ export default function UploadPage({ onBack }) {
                   marginTop: "20px",
                 }}
               >
-
                 <div>
-                  <p style={{ color: "#64748b" }}>
-                    File Name
-                  </p>
-
-                  <strong>
-                    {result.fileName || file?.name}
-                  </strong>
+                  <p style={{ color: "#64748b" }}>File Name</p>
+                  <strong>{result.fileName || file?.name}</strong>
                 </div>
 
                 <div>
-                  <p style={{ color: "#64748b" }}>
-                    Supplier
-                  </p>
-
-                  <strong>
-                    {result.supplier || "Not detected"}
-                  </strong>
+                  <p style={{ color: "#64748b" }}>Supplier</p>
+                  <strong>{result.supplier || "Not detected"}</strong>
                 </div>
 
                 <div>
-                  <p style={{ color: "#64748b" }}>
-                    Batch Number
-                  </p>
-
-                  <strong>
-                    {result.batchNumber || "Not detected"}
-                  </strong>
+                  <p style={{ color: "#64748b" }}>Batch Number</p>
+                  <strong>{result.batchNumber || "Not detected"}</strong>
                 </div>
 
                 <div>
-                  <p style={{ color: "#64748b" }}>
-                    Pages
-                  </p>
-
-                  <strong>
-                    {result.pageCount || 0}
-                  </strong>
+                  <p style={{ color: "#64748b" }}>Pages</p>
+                  <strong>{result.pageCount || 0}</strong>
                 </div>
 
                 <div>
-                  <p style={{ color: "#64748b" }}>
-                    File Size
-                  </p>
-
+                  <p style={{ color: "#64748b" }}>File Size</p>
                   <strong>
                     {result.fileSize
                       ? (result.fileSize / 1024).toFixed(2)
-                      : (file.size / 1024).toFixed(2)} KB
+                      : (file.size / 1024).toFixed(2)}{" "}
+                    KB
                   </strong>
                 </div>
 
                 <div>
-                  <p style={{ color: "#64748b" }}>
-                    Analysis Date
-                  </p>
-
-                  <strong>
-                    {new Date().toLocaleString()}
-                  </strong>
+                  <p style={{ color: "#64748b" }}>Analysis Date</p>
+                  <strong>{new Date().toLocaleString()}</strong>
                 </div>
-
               </div>
-
             </div>
 
             {/* PARAMETER ANALYSIS */}
-
             <div
               style={{
                 background: "white",
@@ -624,13 +545,10 @@ export default function UploadPage({ onBack }) {
                 border: "1px solid #e2e8f0",
               }}
             >
-
               <h2>🔬 Parameter Analysis</h2>
 
               {parameters.length === 0 ? (
-                <p>
-                  No parameter analysis data was returned.
-                </p>
+                <p>No parameter analysis data was returned.</p>
               ) : (
                 <div
                   style={{
@@ -638,7 +556,6 @@ export default function UploadPage({ onBack }) {
                     marginTop: "20px",
                   }}
                 >
-
                   <table
                     style={{
                       width: "100%",
@@ -646,24 +563,12 @@ export default function UploadPage({ onBack }) {
                       minWidth: "700px",
                     }}
                   >
-
                     <thead>
                       <tr style={{ background: "#f8fafc" }}>
-                        <th style={tableHeaderStyle}>
-                          Parameter
-                        </th>
-
-                        <th style={tableHeaderStyle}>
-                          Specification
-                        </th>
-
-                        <th style={tableHeaderStyle}>
-                          Result
-                        </th>
-
-                        <th style={tableHeaderStyle}>
-                          Status
-                        </th>
+                        <th style={tableHeaderStyle}>Parameter</th>
+                        <th style={tableHeaderStyle}>Specification</th>
+                        <th style={tableHeaderStyle}>Result</th>
+                        <th style={tableHeaderStyle}>Status</th>
                       </tr>
                     </thead>
 
@@ -671,9 +576,7 @@ export default function UploadPage({ onBack }) {
                       {parameters.map((parameter, index) => (
                         <tr key={index}>
                           <td style={tableCellStyle}>
-                            <strong>
-                              {parameter.parameter}
-                            </strong>
+                            <strong>{parameter.parameter}</strong>
                           </td>
 
                           <td style={tableCellStyle}>
@@ -687,10 +590,8 @@ export default function UploadPage({ onBack }) {
                           <td style={tableCellStyle}>
                             <span
                               style={{
-                                background:
-                                  getStatusBackground(parameter.status),
-                                color:
-                                  getStatusColor(parameter.status),
+                                background: getStatusBackground(parameter.status),
+                                color: getStatusColor(parameter.status),
                                 padding: "6px 14px",
                                 borderRadius: "20px",
                                 fontWeight: "bold",
@@ -704,16 +605,12 @@ export default function UploadPage({ onBack }) {
                         </tr>
                       ))}
                     </tbody>
-
                   </table>
-
                 </div>
               )}
-
             </div>
 
-            {/* AI EXPLANATION */}
-
+            {/* GEMINI AI SUMMARY */}
             <div
               style={{
                 background: "white",
@@ -722,7 +619,33 @@ export default function UploadPage({ onBack }) {
                 border: "1px solid #e2e8f0",
               }}
             >
+              <h2>🤖 Gemini AI Summary</h2>
 
+              <div
+                style={{
+                  marginTop: "20px",
+                  padding: "20px",
+                  background: "#f8fafc",
+                  borderRadius: "12px",
+                  whiteSpace: "pre-wrap",
+                  lineHeight: "1.7",
+                  color: "#334155",
+                }}
+              >
+                {aiSummary ||
+                  "No AI summary returned. The backend response does not contain aiSummary."}
+              </div>
+            </div>
+
+            {/* AI EXPLANATION */}
+            <div
+              style={{
+                background: "white",
+                padding: "25px",
+                borderRadius: "18px",
+                border: "1px solid #e2e8f0",
+              }}
+            >
               <h2>🤖 AI Analysis & Explanation</h2>
 
               <div style={{ marginTop: "20px" }}>
@@ -733,20 +656,16 @@ export default function UploadPage({ onBack }) {
                       padding: "20px",
                       marginBottom: "15px",
                       borderRadius: "14px",
-                      background:
-                        getStatusBackground(parameter.status),
-                      borderLeft:
-                        `5px solid ${getStatusColor(parameter.status)}`,
+                      background: getStatusBackground(parameter.status),
+                      borderLeft: `5px solid ${getStatusColor(parameter.status)}`,
                     }}
                   >
-
                     <h3 style={{ marginTop: 0 }}>
                       {parameter.parameter}
                     </h3>
 
                     <p>
-                      <strong>Status:</strong>{" "}
-                      {parameter.status}
+                      <strong>Status:</strong> {parameter.status}
                     </p>
 
                     <p>
@@ -755,23 +674,19 @@ export default function UploadPage({ onBack }) {
                     </p>
 
                     <p>
-                      <strong>Result:</strong>{" "}
-                      {parameter.result}
+                      <strong>Result:</strong> {parameter.result}
                     </p>
 
                     <p>
                       <strong>Explanation:</strong>{" "}
                       {parameter.explanation || "No explanation available."}
                     </p>
-
                   </div>
                 ))}
               </div>
-
             </div>
 
             {/* EXTRACTED TEXT */}
-
             <div
               style={{
                 background: "white",
@@ -780,7 +695,6 @@ export default function UploadPage({ onBack }) {
                 border: "1px solid #e2e8f0",
               }}
             >
-
               <details>
                 <summary
                   style={{
@@ -809,13 +723,10 @@ export default function UploadPage({ onBack }) {
                 >
                   {result.extractedText || "No extracted text available."}
                 </div>
-
               </details>
-
             </div>
 
             {/* ACTION BUTTONS */}
-
             <div
               style={{
                 display: "flex",
@@ -823,7 +734,6 @@ export default function UploadPage({ onBack }) {
                 flexWrap: "wrap",
               }}
             >
-
               <button
                 className="primary-button"
                 onClick={handleReset}
@@ -837,18 +747,13 @@ export default function UploadPage({ onBack }) {
               >
                 ← Back to Dashboard
               </button>
-
             </div>
-
           </div>
         )}
-
       </div>
     </div>
   );
 }
-
-// TABLE STYLES
 
 const tableHeaderStyle = {
   textAlign: "left",
