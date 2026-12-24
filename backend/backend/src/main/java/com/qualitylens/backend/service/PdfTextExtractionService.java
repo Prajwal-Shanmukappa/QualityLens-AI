@@ -14,22 +14,15 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
-import java.util.regex.Pattern;
 
 @Service
 public class PdfTextExtractionService {
 
-    private static final int OCR_DPI = 300;
+    private static final int OCR_DPI = 250;
     private static final int MAX_OCR_PAGES = 20;
 
     private static final String TESSDATA_PATH =
             "/usr/share/tesseract-ocr/5/tessdata";
-
-    private static final Pattern IMPORTANT_TEXT = Pattern.compile(
-            "(?i)assay|moisture|loss\\s+on\\s+drying|"
-                    + "description|appearance|pH|chloride|"
-                    + "sulphated\\s+ash|specification|result"
-    );
 
     public ExtractionResult extract(MultipartFile file)
             throws IOException {
@@ -41,24 +34,31 @@ public class PdfTextExtractionService {
 
             int pageCount = document.getNumberOfPages();
 
-            if (pageCount == 0 || pageCount > MAX_OCR_PAGES) {
+            if (pageCount < 1 || pageCount > MAX_OCR_PAGES) {
                 throw new IOException(
-                        "PDF must contain between 1 and "
-                                + MAX_OCR_PAGES + " pages."
+                        "PDF must contain between 1 and " +
+                                MAX_OCR_PAGES + " pages."
                 );
             }
 
-            String embedded =
+            String embeddedText =
                     new PDFTextStripper().getText(document);
 
             Tesseract tesseract = new Tesseract();
+
             tesseract.setDatapath(TESSDATA_PATH);
             tesseract.setLanguage("eng");
             tesseract.setOcrEngineMode(1);
+            tesseract.setPageSegMode(6);
+
+            // Preserve spaces between table columns where possible.
+            tesseract.setTessVariable(
+                    "preserve_interword_spaces", "1"
+            );
 
             PDFRenderer renderer = new PDFRenderer(document);
 
-            StringBuilder allText = new StringBuilder();
+            StringBuilder ocrText = new StringBuilder();
 
             for (int page = 0; page < pageCount; page++) {
 
@@ -70,47 +70,30 @@ public class PdfTextExtractionService {
                         );
 
                 try {
+                    String pageText = tesseract.doOCR(image);
 
-                    // Primary OCR pass
-                    tesseract.setPageSegMode(6);
-                    String psm6 = tesseract.doOCR(image);
-
-                    String pageText = safe(psm6);
-
-                    // Use PSM 11 only if important text is missing.
-                    if (!hasImportantText(pageText)) {
-
-                        tesseract.setPageSegMode(11);
-
-                        String psm11 = tesseract.doOCR(image);
-
-                        pageText = pageText + "\n" + safe(psm11);
-                    }
-
-                    allText.append("\n===== PAGE ")
+                    ocrText.append("\n===== PAGE ")
                             .append(page + 1)
                             .append(" =====\n")
-                            .append(pageText);
+                            .append(pageText == null ? "" : pageText);
 
                 } catch (TesseractException e) {
-
                     throw new IOException(
                             "OCR failed on page " + (page + 1),
                             e
                     );
-
                 } finally {
                     image.flush();
                 }
             }
 
-            String result =
-                    "EMBEDDED TEXT:\n"
-                            + safe(embedded)
-                            + "\n\nOCR TEXT:\n"
-                            + allText;
+            String finalText =
+                    "EMBEDDED TEXT:\n" +
+                    (embeddedText == null ? "" : embeddedText) +
+                    "\n\nOCR TEXT:\n" +
+                    ocrText;
 
-            if (result.trim().isEmpty()) {
+            if (finalText.trim().isEmpty()) {
                 throw new IOException(
                         "No readable text found in PDF."
                 );
@@ -119,51 +102,20 @@ public class PdfTextExtractionService {
             long elapsed =
                     System.currentTimeMillis() - startTime;
 
-            System.out.println(
-                    "========== OCR PERFORMANCE =========="
-            );
-
-            System.out.println(
-                    "Pages: " + pageCount
-            );
-
-            System.out.println(
-                    "OCR DPI: " + OCR_DPI
-            );
-
-            System.out.println(
-                    "Processing time: " + elapsed + " ms"
-            );
-
-            System.out.println(
-                    "========== FINAL EXTRACTED TEXT =========="
-            );
-
-            System.out.println(result);
-
-            System.out.println(
-                    "========== END FINAL EXTRACTED TEXT =========="
-            );
+            System.out.println("========== OCR PERFORMANCE ==========");
+            System.out.println("Pages: " + pageCount);
+            System.out.println("OCR DPI: " + OCR_DPI);
+            System.out.println("Processing time: " + elapsed + " ms");
+            System.out.println("========== FINAL EXTRACTED TEXT ==========");
+            System.out.println(finalText);
+            System.out.println("========== END FINAL EXTRACTED TEXT ==========");
 
             return new ExtractionResult(
-                    result,
+                    finalText,
                     pageCount,
-                    "OPTIMIZED_OCR"
+                    "SINGLE_PASS_OCR"
             );
         }
-    }
-
-    private boolean hasImportantText(String text) {
-
-        if (text == null || text.trim().length() < 50) {
-            return false;
-        }
-
-        return IMPORTANT_TEXT.matcher(text).find();
-    }
-
-    private String safe(String value) {
-        return value == null ? "" : value.trim();
     }
 
     public static class ExtractionResult {
