@@ -2,9 +2,8 @@ package com.qualitylens.backend.controller;
 
 import com.qualitylens.backend.service.CoaAnalysisService;
 import com.qualitylens.backend.service.GeminiService;
+import com.qualitylens.backend.service.PdfTextExtractionService;
 
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -23,12 +22,15 @@ public class CoaController {
 
     private final CoaAnalysisService coaAnalysisService;
     private final GeminiService geminiService;
+    private final PdfTextExtractionService pdfTextExtractionService;
 
     public CoaController(
             CoaAnalysisService coaAnalysisService,
-            GeminiService geminiService) {
+            GeminiService geminiService,
+            PdfTextExtractionService pdfTextExtractionService) {
         this.coaAnalysisService = coaAnalysisService;
         this.geminiService = geminiService;
+        this.pdfTextExtractionService = pdfTextExtractionService;
     }
 
     @PostMapping("/analyze")
@@ -52,24 +54,10 @@ public class CoaController {
                 return response;
             }
 
-            String extractedText;
-            int pageCount;
-
-            try (PDDocument document =
-                         PDDocument.load(file.getInputStream())) {
-                PDFTextStripper stripper = new PDFTextStripper();
-                extractedText = stripper.getText(document);
-                pageCount = document.getNumberOfPages();
-            }
-
-            if (extractedText == null || extractedText.trim().isEmpty()) {
-                response.put("success", false);
-                response.put(
-                        "message",
-                        "No readable text found in PDF. This may be a scanned document."
-                );
-                return response;
-            }
+            PdfTextExtractionService.ExtractionResult extraction =
+                    pdfTextExtractionService.extract(file);
+            String extractedText = extraction.getText();
+            int pageCount = extraction.getPageCount();
 
             // Existing rule-based analysis
             Map<String, Object> qualityAnalysis =
@@ -109,6 +97,7 @@ public class CoaController {
             response.put("fileName", file.getOriginalFilename());
             response.put("fileSize", file.getSize());
             response.put("pageCount", pageCount);
+            response.put("extractionMethod", extraction.getMethod());
             response.put(
                     "message",
                     "Certificate of Analysis successfully analyzed."

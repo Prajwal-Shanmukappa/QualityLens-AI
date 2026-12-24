@@ -1,8 +1,6 @@
 
 package com.qualitylens.backend.service;
 
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -14,13 +12,23 @@ import java.util.regex.Pattern;
 @Service
 public class CrossDocumentService {
 
+    private final PdfTextExtractionService pdfTextExtractionService;
+
+    public CrossDocumentService(PdfTextExtractionService pdfTextExtractionService) {
+        this.pdfTextExtractionService = pdfTextExtractionService;
+    }
+
     public Map<String, Object> verifyDocuments(
             MultipartFile coaFile,
             MultipartFile purchaseOrderFile
     ) throws IOException {
 
-        String coaText = extractText(coaFile);
-        String poText = extractText(purchaseOrderFile);
+        PdfTextExtractionService.ExtractionResult coaExtraction =
+                pdfTextExtractionService.extract(coaFile);
+        PdfTextExtractionService.ExtractionResult poExtraction =
+                pdfTextExtractionService.extract(purchaseOrderFile);
+        String coaText = coaExtraction.getText();
+        String poText = poExtraction.getText();
 
         List<Map<String, Object>> comparisons = new ArrayList<>();
 
@@ -131,6 +139,8 @@ public class CrossDocumentService {
 
         response.put("coaFileName", coaFile.getOriginalFilename());
         response.put("purchaseOrderFileName", purchaseOrderFile.getOriginalFilename());
+        response.put("coaExtractionMethod", coaExtraction.getMethod());
+        response.put("purchaseOrderExtractionMethod", poExtraction.getMethod());
 
         response.put("comparisons", comparisons);
         response.put("recommendation", recommendation);
@@ -139,20 +149,6 @@ public class CrossDocumentService {
         response.put("purchaseOrderExtractedText", poText);
 
         return response;
-    }
-
-    // ==========================================
-    // PDF TEXT EXTRACTION
-    // ==========================================
-
-    private String extractText(MultipartFile file) throws IOException {
-
-        try (PDDocument document = PDDocument.load(file.getInputStream())) {
-
-            PDFTextStripper stripper = new PDFTextStripper();
-
-            return stripper.getText(document);
-        }
     }
 
     // ==========================================
