@@ -16,7 +16,6 @@ public class CoaAnalysisService {
         this.geminiService = geminiService;
     }
 
-    // Parameters expected in our synthetic CoA test document.
     private static final List<String> REQUIRED_PARAMETERS =
             Arrays.asList(
                     "Assay",
@@ -36,10 +35,6 @@ public class CoaAnalysisService {
             "(?i)(NMT|NLT|NOT MORE THAN|NOT LESS THAN|MAXIMUM|MINIMUM|MAX|MIN|<=|>=|<|>)\\s*[:=]?\\s*(-?\\d+(?:\\.\\d+)?)"
     );
 
-    private static final Pattern NUMBER = Pattern.compile(
-            "-?\\d+(?:\\.\\d+)?"
-    );
-
     public Map<String, Object> analyzeText(String extractedText) {
 
         Map<String, Object> analysis = new LinkedHashMap<>();
@@ -57,27 +52,29 @@ public class CoaAnalysisService {
         }
 
         System.out.println(
-                "\n========== EXTRACTED COA TEXT =========="
-        );
-        System.out.println(extractedText);
-        System.out.println(
-                "========== END EXTRACTED COA TEXT =========="
+                "\n========== COA STRUCTURED ANALYSIS =========="
         );
 
-        String text = normalize(extractedText);
-        String[] lines = text.split("\\r?\\n");
+        // Read the position-based structured table.
+        Map<String, String[]> tableRows =
+                extractStructuredRows(extractedText);
 
-        // Check every required parameter, including missing ones.
         for (String parameter : REQUIRED_PARAMETERS) {
 
-            Map<String, Object> result =
-                    analyzeParameter(parameter, lines);
+            String[] columns = findParameterRow(
+                    parameter,
+                    tableRows
+            );
 
-            if (result == null) {
-                result = createMissingParameter(parameter);
+            Map<String, Object> item;
+
+            if (columns == null) {
+                item = createMissingParameter(parameter);
+            } else {
+                item = analyzeRow(parameter, columns);
             }
 
-            results.add(result);
+            results.add(item);
         }
 
         int pass = 0;
@@ -97,7 +94,6 @@ public class CoaAnalysisService {
             }
         }
 
-        // Overall status: missing or uncertain parameters cannot PASS.
         String overallStatus;
 
         if (fail > 0) {
@@ -134,94 +130,146 @@ public class CoaAnalysisService {
         return analysis;
     }
 
-    private String normalize(String text) {
+    private Map<String, String[]> extractStructuredRows(
+            String extractedText) {
 
-        return text
-                .replace('\u00A0', ' ')
-                .replace("−", "-")
-                .replace("–", "-")
-                .replace("—", "-")
-                .replace("≤", "<=")
-                .replace("≥", ">=")
-                .replaceAll("[\\t]+", " ")
-                .replaceAll(" +", " ")
-                .trim();
-    }
+        Map<String, String[]> rows = new LinkedHashMap<>();
 
-    private Map<String, Object> analyzeParameter(
-            String parameter,
-            String[] lines) {
+        boolean insideTable = false;
 
-        String matchedLine = null;
-        String remaining = null;
-
-        Pattern parameterPattern = getParameterPattern(parameter);
+        String[] lines = extractedText.split("\\r?\\n");
 
         for (String line : lines) {
 
             String candidate = line.trim();
 
-            if (candidate.isEmpty()) {
+            if (candidate.equalsIgnoreCase(
+                    "STRUCTURED TABLE DATA:")) {
+                insideTable = true;
                 continue;
             }
 
-            Matcher matcher = parameterPattern.matcher(candidate);
-
-            if (matcher.find()) {
-                matchedLine = candidate;
-                remaining = candidate.substring(
-                        matcher.end()
-                ).trim();
-                break;
+            if (!insideTable || !candidate.contains("|")) {
+                continue;
             }
-        }
 
-        if (matchedLine == null) {
-            return null;
-        }
+            String[] columns = candidate.split("\\|", -1);
 
-        String specification = extractSpecification(remaining);
-        String resultValue = extractResult(
-                remaining,
-                specification
-        );
-
-        // Special handling for Appearance.
-        if ("Appearance".equals(parameter)) {
-
-            String[] descriptions =
-                    extractRepeatedDescription(remaining);
-
-            if (descriptions != null) {
-                specification = descriptions[0];
-                resultValue = descriptions[1];
+            if (columns.length != 4) {
+                continue;
             }
-        }
 
-        String status = "REVIEW";
+            String test = clean(columns[0]);
+            String specification = clean(columns[1]);
+            String result = clean(columns[2]);
+            String unit = clean(columns[3]);
 
-        String explanation =
-                "Specification or result could not be reliably extracted.";
+            if (test.equalsIgnoreCase("Test")
+                    || test.isEmpty()) {
+                continue;
+            }
 
-        if (specification != null && resultValue != null) {
+            String key = normalizeParameter(test);
 
-            if ("Appearance".equals(parameter)) {
+            if (key != null) {
+                rows.put(
+                        key,
+                        new String[]{
+                                specification,
+                                result,
+                                unit
+                        }
+                );
 
-                status = resultValue.trim().equalsIgnoreCase(
-                        specification.trim()
-                ) ? "PASS" : "REVIEW";
-
-            } else {
-
-                status = compareResult(
-                        resultValue,
-                        specification
+                System.out.println(
+                        "[TABLE] " + test
+                        + " | " + specification
+                        + " | " + result
+                        + " | " + unit
                 );
             }
+        }
+
+        return rows;
+    }
+
+    private String normalizeParameter(String value) {
+
+        String text = value.toLowerCase()
+                .replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+
+        if (text.equals("assay")) {
+            return "Assay";
+        }
+
+        if (text.startsWith("ph")) {
+            return "pH";
+        }
+
+        if (text.equals("moisture")) {
+            return "Moisture";
+        }
+
+        if (text.equals("appearance")) {
+            return "Appearance";
+        }
+
+        if (text.equals("sulphated ash")
+                || text.equals("sulfated ash")) {
+            return "Sulphated Ash";
+        }
+
+        if (text.equals("chloride")) {
+            return "Chloride";
+        }
+
+        return null;
+    }
+
+    private String[] findParameterRow(
+            String parameter,
+            Map<String, String[]> rows) {
+
+        return rows.get(parameter);
+    }
+
+    private Map<String, Object> analyzeRow(
+            String parameter,
+            String[] columns) {
+
+        String specification = clean(columns[0]);
+        String result = clean(columns[1]);
+        String unit = clean(columns[2]);
+
+        String status = "REVIEW";
+        String explanation;
+
+        if (specification.isEmpty() || result.isEmpty()) {
+
+            explanation =
+                    "Specification or result is missing. Human verification is required.";
+
+        } else if ("Appearance".equals(parameter)) {
+
+            String expected = cleanDescription(specification);
+            String actual = cleanDescription(result);
+
+            status = expected.equalsIgnoreCase(actual)
+                    ? "PASS" : "REVIEW";
+
+            explanation = "PASS".equals(status)
+                    ? "Appearance matches the stated specification."
+                    : "Appearance needs human verification.";
+
+        } else {
+
+            status = compareResult(result, specification);
 
             explanation = generateExplanation(
                     parameter,
-                    resultValue,
+                    result,
                     specification,
                     status
             );
@@ -230,24 +278,21 @@ public class CoaAnalysisService {
         Map<String, Object> item = new LinkedHashMap<>();
 
         item.put("parameter", parameter);
-        item.put(
-                "specification",
-                specification == null
-                        ? "Not identified" : specification
-        );
-        item.put(
-                "result",
-                resultValue == null
-                        ? "Not identified" : resultValue
-        );
+        item.put("specification",
+                specification.isEmpty()
+                        ? "Not identified" : specification);
+        item.put("result",
+                result.isEmpty()
+                        ? "Not identified" : result);
+        item.put("unit", unit);
         item.put("status", status);
         item.put("explanation", explanation);
-        item.put("sourceLine", matchedLine);
 
         System.out.println(
                 "[COA] " + parameter
                 + " | Specification: " + specification
-                + " | Result: " + resultValue
+                + " | Result: " + result
+                + " | Unit: " + unit
                 + " | Status: " + status
         );
 
@@ -262,123 +307,38 @@ public class CoaAnalysisService {
         item.put("parameter", parameter);
         item.put("specification", "Not identified");
         item.put("result", "Not identified");
+        item.put("unit", "");
         item.put("status", "REVIEW");
         item.put(
                 "explanation",
-                "This required parameter was not detected. Human verification is required."
+                "Parameter was not detected in the structured table. Human verification is required."
         );
-        item.put("sourceLine", "");
 
         System.out.println(
-                "[COA] " + parameter
-                + " | Missing | Status: REVIEW"
+                "[COA] " + parameter + " | Missing | REVIEW"
         );
 
         return item;
     }
 
-    private Pattern getParameterPattern(String parameter) {
+    private String clean(String value) {
 
-        String expression;
-
-        switch (parameter) {
-
-            case "pH":
-                expression = "\\bp\\s*h\\b";
-                break;
-
-            case "Sulphated Ash":
-                expression = "\\bsulphated ash\\b";
-                break;
-
-            case "Chloride":
-                expression = "\\bchloride\\b";
-                break;
-
-            case "Appearance":
-                expression = "\\bappearance\\b";
-                break;
-
-            default:
-                expression = "\\b" + Pattern.quote(parameter) + "\\b";
+        if (value == null) {
+            return "";
         }
 
-        return Pattern.compile(
-                expression,
-                Pattern.CASE_INSENSITIVE
-        );
+        return value.trim()
+                .replaceAll("\\s+", " ")
+                .replaceAll("\\s*[-–—]\\s*$", "")
+                .trim();
     }
 
-    private String extractSpecification(String text) {
+    private String cleanDescription(String value) {
 
-        if (text == null || text.isEmpty()) {
-            return null;
-        }
-
-        Matcher limitMatcher = LIMIT.matcher(text);
-
-        if (limitMatcher.find()) {
-            return limitMatcher.group().trim();
-        }
-
-        Matcher rangeMatcher = RANGE.matcher(text);
-
-        if (rangeMatcher.find()) {
-            return rangeMatcher.group().trim();
-        }
-
-        return null;
-    }
-
-    private String extractResult(
-            String text,
-            String specification) {
-
-        if (text == null || specification == null) {
-            return null;
-        }
-
-        int position = text.indexOf(specification);
-
-        if (position < 0) {
-            return null;
-        }
-
-        String afterSpecification =
-                text.substring(
-                        position + specification.length()
-                ).trim();
-
-        Matcher matcher = NUMBER.matcher(afterSpecification);
-
-        if (matcher.find()) {
-            return matcher.group();
-        }
-
-        return null;
-    }
-
-    private String[] extractRepeatedDescription(String text) {
-
-        if (text == null || text.trim().isEmpty()) {
-            return null;
-        }
-
-        Matcher matcher = Pattern.compile(
-                "(?i)^(.+?)\\s+\\1\\s*-?$"
-        ).matcher(text.trim());
-
-        if (matcher.matches()) {
-
-            String description = matcher.group(1).trim();
-
-            return new String[]{
-                    description,
-                    description
-            };
-        }
-
-        return null;
+        return value.toLowerCase()
+                .replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     private String compareResult(
@@ -387,21 +347,17 @@ public class CoaAnalysisService {
 
         try {
 
-            double actual = Double.parseDouble(
-                    result.replace("%", "").trim()
-            );
+            double actual = extractNumber(result);
 
             Matcher rangeMatcher = RANGE.matcher(specification);
 
             if (rangeMatcher.find()) {
 
                 double minimum = Double.parseDouble(
-                        rangeMatcher.group(1)
-                );
+                        rangeMatcher.group(1));
 
                 double maximum = Double.parseDouble(
-                        rangeMatcher.group(2)
-                );
+                        rangeMatcher.group(2));
 
                 return actual >= minimum && actual <= maximum
                         ? "PASS" : "FAIL";
@@ -415,31 +371,32 @@ public class CoaAnalysisService {
                         limitMatcher.group(1).toUpperCase();
 
                 double limit = Double.parseDouble(
-                        limitMatcher.group(2)
-                );
+                        limitMatcher.group(2));
 
-                if (operator.equals("NMT")
-                        || operator.equals("NOT MORE THAN")
-                        || operator.equals("MAXIMUM")
-                        || operator.equals("MAX")
-                        || operator.equals("<=")
-                        || operator.equals("<")) {
+                switch (operator) {
 
-                    return operator.equals("<")
-                            ? (actual < limit ? "PASS" : "FAIL")
-                            : (actual <= limit ? "PASS" : "FAIL");
-                }
+                    case "NMT":
+                    case "NOT MORE THAN":
+                    case "MAXIMUM":
+                    case "MAX":
+                    case "<=":
+                        return actual <= limit ? "PASS" : "FAIL";
 
-                if (operator.equals("NLT")
-                        || operator.equals("NOT LESS THAN")
-                        || operator.equals("MINIMUM")
-                        || operator.equals("MIN")
-                        || operator.equals(">=")
-                        || operator.equals(">")) {
+                    case "<":
+                        return actual < limit ? "PASS" : "FAIL";
 
-                    return operator.equals(">")
-                            ? (actual > limit ? "PASS" : "FAIL")
-                            : (actual >= limit ? "PASS" : "FAIL");
+                    case "NLT":
+                    case "NOT LESS THAN":
+                    case "MINIMUM":
+                    case "MIN":
+                    case ">=":
+                        return actual >= limit ? "PASS" : "FAIL";
+
+                    case ">":
+                        return actual > limit ? "PASS" : "FAIL";
+
+                    default:
+                        return "REVIEW";
                 }
             }
 
@@ -448,6 +405,21 @@ public class CoaAnalysisService {
         }
 
         return "REVIEW";
+    }
+
+    private double extractNumber(String value) {
+
+        Matcher matcher = Pattern.compile(
+                "-?\\d+(?:\\.\\d+)?"
+        ).matcher(value);
+
+        if (matcher.find()) {
+            return Double.parseDouble(matcher.group());
+        }
+
+        throw new IllegalArgumentException(
+                "No numeric result found."
+        );
     }
 
     private String generateExplanation(
