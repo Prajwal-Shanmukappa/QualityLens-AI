@@ -21,23 +21,23 @@ public class CoaAnalysisService {
         ALIASES.put("Assay", Arrays.asList("Assay"));
         ALIASES.put("pH", Arrays.asList("pH"));
         ALIASES.put("Moisture",
-                Arrays.asList("Moisture", "Loss on drying", "LOD"));
+                Arrays.asList("Moisture", "Loss on Drying", "LOD"));
         ALIASES.put("Appearance",
                 Arrays.asList("Appearance", "Description"));
         ALIASES.put("Sulphated Ash",
-                Arrays.asList("Sulphated ash"));
+                Arrays.asList("Sulphated Ash", "Sulphated Residue"));
         ALIASES.put("Chloride", Arrays.asList("Chloride"));
         ALIASES.put("Impurity K", Arrays.asList("Impurity K"));
         ALIASES.put("Bulk Density", Arrays.asList("Bulk Density"));
     }
 
     private static final Pattern RANGE = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*%?\\s*(?:-|–|—|to)\\s*(\\d+(?:\\.\\d+)?)\\s*(%|ppm|ppb|g/ml|mg/ml)?",
+            "(\\d+(?:\\.\\d+)?)\\s*(%|ppm|ppb)?\\s*(?:-|–|—|to)\\s*(\\d+(?:\\.\\d+)?)\\s*(%|ppm|ppb)?",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern LIMIT = Pattern.compile(
-            "(?i)(NMT|NLT|NOT MORE THAN|NOT LESS THAN|MAXIMUM|MINIMUM|MAX\\.?|MIN\\.?|<=|>=|<|>)\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*(%|ppm|ppb|g/ml|mg/ml|°C)?"
+            "(?i)(NMT|NLT|NOT MORE THAN|NOT LESS THAN|MAXIMUM|MINIMUM|MAX\\.?|MIN\\.?|<=|>=|<|>)\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*(%|ppm|ppb|g/ml|mg/ml)?"
     );
 
     private static final Pattern NUMBER_UNIT = Pattern.compile(
@@ -105,7 +105,7 @@ public class CoaAnalysisService {
         String resultValue = null;
         String sourceLine = "";
         String status = "REVIEW";
-        String explanation = "Parameter requires verification.";
+        String explanation = "";
 
         boolean found = false;
 
@@ -122,18 +122,20 @@ public class CoaAnalysisService {
 
             if ("Appearance".equals(parameter)) {
 
-                String[] appearance = extractAppearance(remaining);
+                String[] values = extractAppearance(remaining);
 
-                if (appearance != null) {
-                    specification = appearance[0];
-                    resultValue = appearance[1];
-                    status = appearance[0].equalsIgnoreCase(
-                            appearance[1]) ? "PASS" : "REVIEW";
+                if (values != null) {
+                    specification = values[0];
+                    resultValue = values[1];
 
-                    explanation = "Appearance text compared with specification.";
+                    status = normalizeAppearance(values[0])
+                            .equals(normalizeAppearance(values[1]))
+                            ? "PASS" : "REVIEW";
+
+                    explanation = "Appearance specification and observed result compared.";
                 } else {
                     explanation =
-                            "Appearance detected, but separate specification and result could not be verified.";
+                            "Appearance detected, but separate specification and result could not be reliably extracted.";
                 }
 
                 break;
@@ -154,37 +156,27 @@ public class CoaAnalysisService {
 
             } else {
                 explanation =
-                        "Parameter detected, but specification was not identified.";
+                        "Parameter label detected, but its specification could not be extracted.";
                 continue;
             }
 
-            // Result must be after the specification in the same row.
             String after = remaining.substring(specEnd).trim();
 
             Matcher numberMatcher = NUMBER_UNIT.matcher(after);
 
-            String lastNumber = null;
-            String lastUnit = null;
-
-            while (numberMatcher.find()) {
-                lastNumber = numberMatcher.group(1);
-                lastUnit = numberMatcher.group(2);
-            }
-
-            if (lastNumber == null) {
+            if (!numberMatcher.find()) {
                 explanation =
                         "Specification detected, but result was not found in the same row.";
                 continue;
             }
 
-            resultValue = lastNumber
-                    + (lastUnit == null ? "" : " " + lastUnit);
+            String number = numberMatcher.group(1);
+            String unit = numberMatcher.group(2);
 
-            status = compare(
-                    parameter,
-                    resultValue,
-                    specification
-            );
+            resultValue = number
+                    + (unit == null ? "" : " " + unit);
+
+            status = compare(parameter, resultValue, specification);
 
             explanation = "PASS".equals(status)
                     ? "Result meets the extracted specification."
@@ -200,7 +192,7 @@ public class CoaAnalysisService {
             resultValue = "Not present in document";
             status = "REVIEW";
             explanation =
-                    "Parameter label was not found in extracted text. Confirm OCR completeness.";
+                    "Parameter label was not found in the extracted text. Confirm OCR completeness.";
         }
 
         Map<String, Object> item = new LinkedHashMap<>();
@@ -250,31 +242,29 @@ public class CoaAnalysisService {
 
     private String[] extractAppearance(String text) {
 
+        String cleaned = text
+                .replaceAll("[|\\t]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+
         Matcher matcher = Pattern.compile(
                 "(?i)(white\\s+or\\s+almost\\s+white\\s+crystalline\\s+powder)"
                         + "\\s+(white\\s+crystalline\\s+powder)"
-        ).matcher(text);
+        ).matcher(cleaned);
 
         if (matcher.find()) {
             return new String[] {
-                    matcher.group(1),
-                    matcher.group(2)
+                    matcher.group(1).trim(),
+                    matcher.group(2).trim()
             };
         }
 
         return null;
     }
 
-    private String normalizeUnit(String unit) {
-
-        if (unit == null) return "";
-
-        String normalized = unit.toLowerCase().trim();
-
-        if (normalized.equals("w/w")) return "%";
-        if (normalized.equals("g/ml")) return "g/ml";
-
-        return normalized;
+    private String normalizeAppearance(String text) {
+        return text.toLowerCase()
+                .replaceAll("[^a-z]", "");
     }
 
     private String compare(
@@ -303,11 +293,15 @@ public class CoaAnalysisService {
             if (range.find()) {
 
                 double min = Double.parseDouble(range.group(1));
-                double max = Double.parseDouble(range.group(2));
+                double max = Double.parseDouble(range.group(3));
 
-                String specUnit = normalizeUnit(range.group(3));
+                String firstUnit = normalizeUnit(range.group(2));
+                String secondUnit = normalizeUnit(range.group(4));
 
-                if (!unitsCompatible(specification, specUnit, resultUnit)) {
+                String specUnit = firstUnit.isEmpty()
+                        ? secondUnit : firstUnit;
+
+                if (!compatible(specUnit, resultUnit)) {
                     return "REVIEW";
                 }
 
@@ -323,10 +317,9 @@ public class CoaAnalysisService {
 
                 String operator = limit.group(1).toUpperCase();
                 double value = Double.parseDouble(limit.group(2));
-
                 String specUnit = normalizeUnit(limit.group(3));
 
-                if (!unitsCompatible(specification, specUnit, resultUnit)) {
+                if (!compatible(specUnit, resultUnit)) {
                     return "REVIEW";
                 }
 
@@ -334,7 +327,6 @@ public class CoaAnalysisService {
                         "NMT", "NOT MORE THAN", "MAXIMUM",
                         "MAX", "MAX.", "<=", "<"
                 ).contains(operator)) {
-
                     return operator.equals("<")
                             ? (actual < value ? "PASS" : "FAIL")
                             : (actual <= value ? "PASS" : "FAIL");
@@ -344,7 +336,6 @@ public class CoaAnalysisService {
                         "NLT", "NOT LESS THAN", "MINIMUM",
                         "MIN", "MIN.", ">=", ">"
                 ).contains(operator)) {
-
                     return operator.equals(">")
                             ? (actual > value ? "PASS" : "FAIL")
                             : (actual >= value ? "PASS" : "FAIL");
@@ -358,22 +349,14 @@ public class CoaAnalysisService {
         return "REVIEW";
     }
 
-    private boolean unitsCompatible(
-            String specification,
-            String specUnit,
-            String resultUnit) {
+    private String normalizeUnit(String unit) {
+        return unit == null ? "" : unit.toLowerCase().trim();
+    }
 
-        if (specUnit.isEmpty() || resultUnit.isEmpty()) {
-            return true;
-        }
-
-        // Percent and percentage by weight are equivalent.
-        if (specification.toLowerCase().contains("w/w")
-                && resultUnit.equals("%")) {
-            return true;
-        }
-
-        return specUnit.equalsIgnoreCase(resultUnit);
+    private boolean compatible(String specUnit, String resultUnit) {
+        return specUnit.isEmpty()
+                || resultUnit.isEmpty()
+                || specUnit.equalsIgnoreCase(resultUnit);
     }
 
     private Map<String, Object> emptyAnalysis() {
