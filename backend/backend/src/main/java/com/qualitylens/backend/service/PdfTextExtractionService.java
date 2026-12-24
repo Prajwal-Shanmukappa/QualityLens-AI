@@ -4,6 +4,7 @@ package com.qualitylens.backend.service;
 import net.sourceforge.tess4j.Tesseract;
 import net.sourceforge.tess4j.Word;
 import net.sourceforge.tess4j.ITessAPI;
+import net.sourceforge.tess4j.TesseractException;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.rendering.ImageType;
@@ -38,9 +39,7 @@ public class PdfTextExtractionService {
             int pageCount = document.getNumberOfPages();
 
             if (pageCount == 0) {
-                throw new IOException(
-                        "The PDF contains no pages."
-                );
+                throw new IOException("The PDF contains no pages.");
             }
 
             if (pageCount > MAX_OCR_PAGES) {
@@ -61,7 +60,8 @@ public class PdfTextExtractionService {
 
             PDFRenderer renderer = new PDFRenderer(document);
 
-            StringBuilder ocrText = new StringBuilder();
+            StringBuilder standardOcr = new StringBuilder();
+            StringBuilder coordinateOcr = new StringBuilder();
 
             for (int page = 0; page < pageCount; page++) {
 
@@ -74,6 +74,30 @@ public class PdfTextExtractionService {
 
                 try {
 
+                    // First pass: standard OCR
+                    tesseract.setPageSegMode(6);
+
+                    String standardText =
+                            tesseract.doOCR(image);
+
+                    System.out.println(
+                            "\n========== STANDARD OCR PAGE "
+                                    + (page + 1) + " =========="
+                    );
+
+                    System.out.println(standardText);
+
+                    if (standardText != null
+                            && !standardText.trim().isEmpty()) {
+
+                        standardOcr.append("PAGE ")
+                                .append(page + 1)
+                                .append("\n")
+                                .append(standardText.trim())
+                                .append("\n\n");
+                    }
+
+                    // Second pass: extract word coordinates
                     List<Word> words = tesseract.getWords(
                             image,
                             ITessAPI.TessPageIteratorLevel.RIL_WORD
@@ -89,11 +113,23 @@ public class PdfTextExtractionService {
 
                     System.out.println(reconstructedText);
 
-                    ocrText.append("PAGE ")
-                            .append(page + 1)
-                            .append("\n")
-                            .append(reconstructedText)
-                            .append("\n\n");
+                    if (!reconstructedText.isEmpty()) {
+
+                        coordinateOcr.append("PAGE ")
+                                .append(page + 1)
+                                .append("\n")
+                                .append(reconstructedText)
+                                .append("\n\n");
+                    }
+
+                } catch (TesseractException e) {
+
+                    throw new IOException(
+                            "OCR failed on page "
+                                    + (page + 1) + ": "
+                                    + e.getMessage(),
+                            e
+                    );
 
                 } finally {
                     image.flush();
@@ -111,10 +147,21 @@ public class PdfTextExtractionService {
                         .append("\n\n");
             }
 
-            if (ocrText.length() > 0) {
+            // Standard OCR comes first so the analysis
+            // service checks its reconstructed table rows first.
+            if (standardOcr.length() > 0) {
+
+                combinedText.append(
+                        "STANDARD OCR TEXT:\n"
+                ).append(standardOcr.toString().trim())
+                        .append("\n\n");
+            }
+
+            if (coordinateOcr.length() > 0) {
+
                 combinedText.append(
                         "COORDINATE OCR TEXT:\n"
-                ).append(ocrText.toString().trim());
+                ).append(coordinateOcr.toString().trim());
             }
 
             String result = combinedText.toString().trim();
@@ -125,10 +172,18 @@ public class PdfTextExtractionService {
                 );
             }
 
+            System.out.println(
+                    "\n========== FINAL EXTRACTED TEXT =========="
+            );
+            System.out.println(result);
+            System.out.println(
+                    "========== END FINAL EXTRACTED TEXT =========="
+            );
+
             return new ExtractionResult(
                     result,
                     pageCount,
-                    "PDF_TEXT_AND_COORDINATE_OCR"
+                    "PDF_TEXT_STANDARD_AND_COORDINATE_OCR"
             );
         }
     }
@@ -157,6 +212,7 @@ public class PdfTextExtractionService {
                             word.getText().trim(),
                             box.x,
                             box.y,
+                            box.width,
                             box.height
                     )
             );
@@ -246,17 +302,20 @@ public class PdfTextExtractionService {
         private final String text;
         private final int x;
         private final int y;
+        private final int width;
         private final int height;
 
         WordPosition(
                 String text,
                 int x,
                 int y,
+                int width,
                 int height) {
 
             this.text = text;
             this.x = x;
             this.y = y;
+            this.width = width;
             this.height = height;
         }
 
