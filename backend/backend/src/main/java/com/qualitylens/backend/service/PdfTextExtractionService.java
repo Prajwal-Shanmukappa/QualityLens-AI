@@ -2,8 +2,6 @@
 package com.qualitylens.backend.service;
 
 import net.sourceforge.tess4j.Tesseract;
-import net.sourceforge.tess4j.Word;
-import net.sourceforge.tess4j.ITessAPI;
 import net.sourceforge.tess4j.TesseractException;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -14,12 +12,8 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
 
 @Service
 public class PdfTextExtractionService {
@@ -39,29 +33,26 @@ public class PdfTextExtractionService {
             int pageCount = document.getNumberOfPages();
 
             if (pageCount == 0) {
-                throw new IOException("The PDF contains no pages.");
+                throw new IOException("PDF contains no pages.");
             }
 
             if (pageCount > MAX_OCR_PAGES) {
                 throw new IOException(
-                        "PDF has too many pages. Maximum: "
-                                + MAX_OCR_PAGES
+                        "Maximum allowed PDF pages: " + MAX_OCR_PAGES
                 );
             }
 
-            PDFTextStripper stripper = new PDFTextStripper();
-            String embeddedText = stripper.getText(document);
+            String embeddedText =
+                    new PDFTextStripper().getText(document);
 
             Tesseract tesseract = new Tesseract();
             tesseract.setDatapath(TESSDATA_PATH);
             tesseract.setLanguage("eng");
             tesseract.setOcrEngineMode(1);
-            tesseract.setPageSegMode(6);
 
             PDFRenderer renderer = new PDFRenderer(document);
 
-            StringBuilder standardOcr = new StringBuilder();
-            StringBuilder coordinateOcr = new StringBuilder();
+            StringBuilder allOcr = new StringBuilder();
 
             for (int page = 0; page < pageCount; page++) {
 
@@ -72,267 +63,162 @@ public class PdfTextExtractionService {
                                 ImageType.GRAY
                         );
 
+                BufferedImage binary = null;
+
                 try {
 
-                    // First pass: standard OCR
+                    // Pass 1: Normal page OCR
                     tesseract.setPageSegMode(6);
 
-                    String standardText =
-                            tesseract.doOCR(image);
+                    String normal = tesseract.doOCR(image);
+
+                    // Pass 2: Sparse text OCR
+                    tesseract.setPageSegMode(11);
+
+                    String sparse = tesseract.doOCR(image);
+
+                    // Pass 3: High-contrast OCR
+                    binary = makeBinaryImage(image);
+
+                    tesseract.setPageSegMode(11);
+
+                    String highContrast =
+                            tesseract.doOCR(binary);
+
+                    allOcr.append("\nPAGE ")
+                            .append(page + 1)
+                            .append("\n");
+
+                    appendSection(
+                            allOcr,
+                            "NORMAL OCR",
+                            normal
+                    );
+
+                    appendSection(
+                            allOcr,
+                            "SPARSE OCR",
+                            sparse
+                    );
+
+                    appendSection(
+                            allOcr,
+                            "HIGH CONTRAST OCR",
+                            highContrast
+                    );
 
                     System.out.println(
-                            "\n========== STANDARD OCR PAGE "
+                            "\n========== OCR PAGE "
                                     + (page + 1) + " =========="
                     );
 
-                    System.out.println(standardText);
-
-                    if (standardText != null
-                            && !standardText.trim().isEmpty()) {
-
-                        standardOcr.append("PAGE ")
-                                .append(page + 1)
-                                .append("\n")
-                                .append(standardText.trim())
-                                .append("\n\n");
-                    }
-
-                    // Second pass: extract word coordinates
-                    List<Word> words = tesseract.getWords(
-                            image,
-                            ITessAPI.TessPageIteratorLevel.RIL_WORD
-                    );
-
-                    String reconstructedText =
-                            reconstructRows(words);
-
+                    System.out.println("NORMAL:\n" + normal);
+                    System.out.println("SPARSE:\n" + sparse);
                     System.out.println(
-                            "\n========== COORDINATE OCR PAGE "
-                                    + (page + 1) + " =========="
+                            "HIGH CONTRAST:\n" + highContrast
                     );
-
-                    System.out.println(reconstructedText);
-
-                    if (!reconstructedText.isEmpty()) {
-
-                        coordinateOcr.append("PAGE ")
-                                .append(page + 1)
-                                .append("\n")
-                                .append(reconstructedText)
-                                .append("\n\n");
-                    }
 
                 } catch (TesseractException e) {
 
                     throw new IOException(
                             "OCR failed on page "
-                                    + (page + 1) + ": "
-                                    + e.getMessage(),
+                                    + (page + 1),
                             e
                     );
 
                 } finally {
+
                     image.flush();
+
+                    if (binary != null) {
+                        binary.flush();
+                    }
                 }
             }
 
-            StringBuilder combinedText = new StringBuilder();
+            StringBuilder combined = new StringBuilder();
 
             if (embeddedText != null
                     && !embeddedText.trim().isEmpty()) {
 
-                combinedText.append(
-                        "EMBEDDED PDF TEXT:\n"
-                ).append(embeddedText.trim())
+                combined.append("EMBEDDED PDF TEXT:\n")
+                        .append(embeddedText.trim())
                         .append("\n\n");
             }
 
-            // Standard OCR comes first so the analysis
-            // service checks its reconstructed table rows first.
-            if (standardOcr.length() > 0) {
+            combined.append("MULTI-PASS OCR TEXT:\n")
+                    .append(allOcr.toString().trim());
 
-                combinedText.append(
-                        "STANDARD OCR TEXT:\n"
-                ).append(standardOcr.toString().trim())
-                        .append("\n\n");
-            }
-
-            if (coordinateOcr.length() > 0) {
-
-                combinedText.append(
-                        "COORDINATE OCR TEXT:\n"
-                ).append(coordinateOcr.toString().trim());
-            }
-
-            String result = combinedText.toString().trim();
+            String result = combined.toString().trim();
 
             if (result.isEmpty()) {
                 throw new IOException(
-                        "No readable text found in the PDF."
+                        "No readable text found in PDF."
                 );
             }
-
-            System.out.println(
-                    "\n========== FINAL EXTRACTED TEXT =========="
-            );
-            System.out.println(result);
-            System.out.println(
-                    "========== END FINAL EXTRACTED TEXT =========="
-            );
 
             return new ExtractionResult(
                     result,
                     pageCount,
-                    "PDF_TEXT_STANDARD_AND_COORDINATE_OCR"
+                    "PDF_TEXT_AND_MULTI_PASS_OCR"
             );
         }
     }
 
-    private String reconstructRows(List<Word> words) {
+    private BufferedImage makeBinaryImage(
+            BufferedImage source) {
 
-        if (words == null || words.isEmpty()) {
-            return "";
-        }
+        int width = source.getWidth();
+        int height = source.getHeight();
 
-        List<WordPosition> positions = new ArrayList<>();
-
-        for (Word word : words) {
-
-            if (word == null
-                    || word.getText() == null
-                    || word.getText().trim().isEmpty()
-                    || word.getBoundingBox() == null) {
-                continue;
-            }
-
-            Rectangle box = word.getBoundingBox();
-
-            positions.add(
-                    new WordPosition(
-                            word.getText().trim(),
-                            box.x,
-                            box.y,
-                            box.width,
-                            box.height
-                    )
-            );
-        }
-
-        positions.sort(
-                Comparator.comparingInt(
-                        WordPosition::getCenterY
-                ).thenComparingInt(
-                        WordPosition::getX
-                )
-        );
-
-        List<List<WordPosition>> rows = new ArrayList<>();
-
-        for (WordPosition position : positions) {
-
-            List<WordPosition> matchingRow = null;
-
-            for (List<WordPosition> row : rows) {
-
-                int averageY = row.stream()
-                        .mapToInt(WordPosition::getCenterY)
-                        .sum() / row.size();
-
-                int tolerance = Math.max(
-                        8,
-                        position.getHeight() / 2
+        BufferedImage output =
+                new BufferedImage(
+                        width,
+                        height,
+                        BufferedImage.TYPE_BYTE_BINARY
                 );
 
-                if (Math.abs(
-                        position.getCenterY() - averageY
-                ) <= tolerance) {
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
 
-                    matchingRow = row;
-                    break;
-                }
-            }
+                int rgb = source.getRGB(x, y);
 
-            if (matchingRow == null) {
-                matchingRow = new ArrayList<>();
-                rows.add(matchingRow);
-            }
+                int red = (rgb >> 16) & 0xff;
+                int green = (rgb >> 8) & 0xff;
+                int blue = rgb & 0xff;
 
-            matchingRow.add(position);
-        }
+                int gray =
+                        (red * 299 + green * 587 + blue * 114)
+                                / 1000;
 
-        rows.sort(
-                Comparator.comparingInt(
-                        row -> row.stream()
-                                .mapToInt(WordPosition::getCenterY)
-                                .sum() / row.size()
-                )
-        );
+                int value = gray < 180 ? 0 : 255;
 
-        StringBuilder output = new StringBuilder();
-
-        for (List<WordPosition> row : rows) {
-
-            row.sort(
-                    Comparator.comparingInt(
-                            WordPosition::getX
-                    )
-            );
-
-            StringBuilder line = new StringBuilder();
-
-            for (WordPosition word : row) {
-
-                if (line.length() > 0) {
-                    line.append(" ");
-                }
-
-                line.append(word.getText());
-            }
-
-            if (line.length() > 0) {
-                output.append(line).append("\n");
+                output.setRGB(
+                        x,
+                        y,
+                        (value << 16)
+                                | (value << 8)
+                                | value
+                );
             }
         }
 
-        return output.toString().trim();
+        return output;
     }
 
-    private static class WordPosition {
+    private void appendSection(
+            StringBuilder output,
+            String heading,
+            String text) {
 
-        private final String text;
-        private final int x;
-        private final int y;
-        private final int width;
-        private final int height;
+        if (text != null && !text.trim().isEmpty()) {
 
-        WordPosition(
-                String text,
-                int x,
-                int y,
-                int width,
-                int height) {
-
-            this.text = text;
-            this.x = x;
-            this.y = y;
-            this.width = width;
-            this.height = height;
-        }
-
-        String getText() {
-            return text;
-        }
-
-        int getX() {
-            return x;
-        }
-
-        int getHeight() {
-            return height;
-        }
-
-        int getCenterY() {
-            return y + height / 2;
+            output.append("\n")
+                    .append("========== ")
+                    .append(heading)
+                    .append(" ==========\n")
+                    .append(text.trim())
+                    .append("\n");
         }
     }
 
