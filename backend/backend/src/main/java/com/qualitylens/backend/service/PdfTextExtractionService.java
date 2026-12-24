@@ -16,8 +16,9 @@ import java.io.IOException;
 @Service
 public class PdfTextExtractionService {
 
-    private static final int OCR_DPI = 250;
+    private static final int OCR_DPI = 350;
     private static final int MAX_OCR_PAGES = 20;
+
     private static final String TESSDATA_PATH =
             "/usr/share/tesseract-ocr/5/tessdata";
 
@@ -35,23 +36,18 @@ public class PdfTextExtractionService {
 
             if (pageCount > MAX_OCR_PAGES) {
                 throw new IOException(
-                        "PDF has " + pageCount
-                        + " pages. OCR is limited to "
-                        + MAX_OCR_PAGES + " pages.");
+                        "PDF has too many pages. Maximum: "
+                        + MAX_OCR_PAGES);
             }
 
-            // STEP 1: Extract existing PDF text
             PDFTextStripper stripper = new PDFTextStripper();
             String embeddedText = stripper.getText(document);
 
-            // STEP 2: Initialize Tesseract OCR
             Tesseract tesseract = new Tesseract();
             tesseract.setDatapath(TESSDATA_PATH);
             tesseract.setLanguage("eng");
-            tesseract.setPageSegMode(1);
             tesseract.setOcrEngineMode(1);
 
-            // STEP 3: Perform OCR on every PDF page
             PDFRenderer renderer = new PDFRenderer(document);
 
             StringBuilder ocrText = new StringBuilder();
@@ -66,57 +62,78 @@ public class PdfTextExtractionService {
                         );
 
                 try {
-                    String pageText = tesseract.doOCR(image);
+                    // First OCR pass: uniform text block
+                    tesseract.setPageSegMode(6);
+                    String psm6Text = tesseract.doOCR(image);
 
-                    if (pageText != null
-                            && !pageText.trim().isEmpty()) {
+                    // Second OCR pass: single-column layout
+                    tesseract.setPageSegMode(4);
+                    String psm4Text = tesseract.doOCR(image);
 
-                        ocrText.append(
-                                "PAGE " + (page + 1) + "\n"
-                        );
+                    System.out.println(
+                            "\n========== OCR PSM 6 PAGE "
+                            + (page + 1) + " ==========");
+                    System.out.println(psm6Text);
 
-                        ocrText.append(pageText.trim());
-                        ocrText.append("\n\n");
+                    System.out.println(
+                            "\n========== OCR PSM 4 PAGE "
+                            + (page + 1) + " ==========");
+                    System.out.println(psm4Text);
+
+                    // Use PSM 6 as the initial primary result.
+                    if (psm6Text != null
+                            && !psm6Text.trim().isEmpty()) {
+
+                        ocrText.append("PAGE ")
+                                .append(page + 1)
+                                .append("\n")
+                                .append(psm6Text.trim())
+                                .append("\n\n");
+
+                    } else if (psm4Text != null
+                            && !psm4Text.trim().isEmpty()) {
+
+                        ocrText.append("PAGE ")
+                                .append(page + 1)
+                                .append("\n")
+                                .append(psm4Text.trim())
+                                .append("\n\n");
                     }
 
                 } catch (TesseractException e) {
 
                     throw new IOException(
-                            "OCR failed on PDF page "
+                            "OCR failed on page "
                             + (page + 1) + ": "
-                            + e.getMessage(),
-                            e
-                    );
+                            + e.getMessage(), e);
 
                 } finally {
                     image.flush();
                 }
             }
 
-            // STEP 4: Combine embedded text and OCR text
             StringBuilder combinedText = new StringBuilder();
 
             if (embeddedText != null
                     && !embeddedText.trim().isEmpty()) {
 
-                combinedText.append("EMBEDDED PDF TEXT:\n");
-                combinedText.append(embeddedText.trim());
-                combinedText.append("\n\n");
+                combinedText.append(
+                        "EMBEDDED PDF TEXT:\n")
+                        .append(embeddedText.trim())
+                        .append("\n\n");
             }
 
-            if (!ocrText.toString().trim().isEmpty()) {
-
-                combinedText.append("OCR EXTRACTED TEXT:\n");
-                combinedText.append(ocrText.toString().trim());
+            if (ocrText.length() > 0) {
+                combinedText.append(
+                        "OCR EXTRACTED TEXT:\n")
+                        .append(ocrText.toString().trim());
             }
 
             String result = combinedText.toString().trim();
 
-            // STEP 5: Check extraction result
             if (result.isEmpty()) {
                 throw new IOException(
-                        "No readable text found in the PDF. "
-                        + "Please check the document quality.");
+                        "No readable text found in the PDF.");
             }
 
             return new ExtractionResult(
@@ -127,7 +144,6 @@ public class PdfTextExtractionService {
         }
     }
 
-    // Extraction result model
     public static class ExtractionResult {
 
         private final String text;
