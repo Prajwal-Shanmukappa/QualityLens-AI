@@ -22,7 +22,7 @@ import java.util.*;
 @Service
 public class PdfTextExtractionService {
 
-    private static final int OCR_DPI = 350;
+    private static final int OCR_DPI = 400;
     private static final int MAX_OCR_PAGES = 20;
 
     private static final String TESSDATA_PATH =
@@ -63,12 +63,19 @@ public class PdfTextExtractionService {
                         );
 
                 try {
+                    // OCR using PSM 6
                     tesseract.setPageSegMode(6);
                     String psm6 = tesseract.doOCR(image);
 
+                    // OCR using PSM 4
                     tesseract.setPageSegMode(4);
                     String psm4 = tesseract.doOCR(image);
 
+                    // OCR using PSM 11
+                    tesseract.setPageSegMode(11);
+                    String psm11 = tesseract.doOCR(image);
+
+                    // Coordinate-based OCR
                     List<Word> words = tesseract.getWords(
                             image,
                             ITessAPI.TessPageIteratorLevel.RIL_WORD
@@ -85,6 +92,11 @@ public class PdfTextExtractionService {
                             .append(page + 1)
                             .append(" PSM4 =====\n")
                             .append(safe(psm4));
+
+                    allOcr.append("\n===== PAGE ")
+                            .append(page + 1)
+                            .append(" PSM11 =====\n")
+                            .append(safe(psm11));
 
                     allOcr.append("\n===== PAGE ")
                             .append(page + 1)
@@ -138,6 +150,7 @@ public class PdfTextExtractionService {
         List<WordPosition> positions = new ArrayList<>();
 
         for (Word word : words) {
+
             if (word == null || word.getText() == null
                     || word.getBoundingBox() == null
                     || word.getText().trim().isEmpty()) {
@@ -164,12 +177,14 @@ public class PdfTextExtractionService {
             List<WordPosition> target = null;
 
             for (List<WordPosition> row : rows) {
+
                 int average = (int) row.stream()
                         .mapToInt(WordPosition::centerY)
                         .average().orElse(0);
 
                 if (Math.abs(word.centerY() - average)
                         <= Math.max(10, word.height / 2)) {
+
                     target = row;
                     break;
                 }
@@ -192,6 +207,7 @@ public class PdfTextExtractionService {
         StringBuilder output = new StringBuilder();
 
         for (List<WordPosition> row : rows) {
+
             row.sort(Comparator.comparingInt(w -> w.x));
 
             for (WordPosition word : row) {
@@ -205,6 +221,7 @@ public class PdfTextExtractionService {
     }
 
     private static class WordPosition {
+
         final String text;
         final int x;
         final int y;
@@ -223,12 +240,14 @@ public class PdfTextExtractionService {
     }
 
     public static class ExtractionResult {
+
         private final String text;
         private final int pageCount;
         private final String method;
 
         public ExtractionResult(
                 String text, int pageCount, String method) {
+
             this.text = text;
             this.pageCount = pageCount;
             this.method = method;
