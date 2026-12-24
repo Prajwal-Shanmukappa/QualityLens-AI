@@ -2,7 +2,6 @@
 package com.qualitylens.backend.service;
 
 import net.sourceforge.tess4j.Tesseract;
-import net.sourceforge.tess4j.TesseractException;
 import net.sourceforge.tess4j.Word;
 import net.sourceforge.tess4j.ITessAPI;
 
@@ -26,7 +25,6 @@ public class PdfTextExtractionService {
 
     private static final int OCR_DPI = 350;
     private static final int MAX_OCR_PAGES = 20;
-    private static final int LINE_TOLERANCE = 30;
 
     private static final String TESSDATA_PATH =
             "/usr/share/tesseract-ocr/5/tessdata";
@@ -40,13 +38,16 @@ public class PdfTextExtractionService {
             int pageCount = document.getNumberOfPages();
 
             if (pageCount == 0) {
-                throw new IOException("The PDF contains no pages.");
+                throw new IOException(
+                        "The PDF contains no pages."
+                );
             }
 
             if (pageCount > MAX_OCR_PAGES) {
                 throw new IOException(
                         "PDF has too many pages. Maximum: "
-                                + MAX_OCR_PAGES);
+                                + MAX_OCR_PAGES
+                );
             }
 
             PDFTextStripper stripper = new PDFTextStripper();
@@ -61,7 +62,6 @@ public class PdfTextExtractionService {
             PDFRenderer renderer = new PDFRenderer(document);
 
             StringBuilder ocrText = new StringBuilder();
-            StringBuilder tableText = new StringBuilder();
 
             for (int page = 0; page < pageCount; page++) {
 
@@ -69,41 +69,31 @@ public class PdfTextExtractionService {
                         renderer.renderImageWithDPI(
                                 page,
                                 OCR_DPI,
-                                ImageType.GRAY);
+                                ImageType.GRAY
+                        );
 
                 try {
-                    String pageText = tesseract.doOCR(image);
 
-                    System.out.println(
-                            "========== OCR PAGE "
-                                    + (page + 1) + " ==========");
-
-                    System.out.println(pageText);
-
-                    ocrText.append("PAGE ")
-                            .append(page + 1)
-                            .append("\n")
-                            .append(pageText)
-                            .append("\n");
-
-                    // Extract words with their positions.
                     List<Word> words = tesseract.getWords(
                             image,
                             ITessAPI.TessPageIteratorLevel.RIL_WORD
                     );
 
-                    String structuredTable =
-                            extractTableRows(words, image.getWidth());
+                    String reconstructedText =
+                            reconstructRows(words);
 
-                    tableText.append(structuredTable);
+                    System.out.println(
+                            "\n========== COORDINATE OCR PAGE "
+                                    + (page + 1) + " =========="
+                    );
 
-                } catch (TesseractException e) {
+                    System.out.println(reconstructedText);
 
-                    throw new IOException(
-                            "OCR failed on page "
-                                    + (page + 1) + ": "
-                                    + e.getMessage(),
-                            e);
+                    ocrText.append("PAGE ")
+                            .append(page + 1)
+                            .append("\n")
+                            .append(reconstructedText)
+                            .append("\n\n");
 
                 } finally {
                     image.flush();
@@ -115,198 +105,176 @@ public class PdfTextExtractionService {
             if (embeddedText != null
                     && !embeddedText.trim().isEmpty()) {
 
-                combinedText.append("EMBEDDED PDF TEXT:\n")
-                        .append(embeddedText.trim())
+                combinedText.append(
+                        "EMBEDDED PDF TEXT:\n"
+                ).append(embeddedText.trim())
                         .append("\n\n");
             }
 
-            combinedText.append("OCR EXTRACTED TEXT:\n")
-                    .append(ocrText.toString());
-
-            if (tableText.length() > 0) {
+            if (ocrText.length() > 0) {
                 combinedText.append(
-                        "\nSTRUCTURED TABLE DATA:\n")
-                        .append(tableText);
+                        "COORDINATE OCR TEXT:\n"
+                ).append(ocrText.toString().trim());
             }
 
             String result = combinedText.toString().trim();
 
             if (result.isEmpty()) {
                 throw new IOException(
-                        "No readable text found in the PDF.");
+                        "No readable text found in the PDF."
+                );
             }
-
-            System.out.println(
-                    "========== STRUCTURED TABLE ==========");
-
-            System.out.println(tableText);
 
             return new ExtractionResult(
                     result,
                     pageCount,
-                    "PDF_TEXT_AND_POSITION_OCR"
+                    "PDF_TEXT_AND_COORDINATE_OCR"
             );
         }
     }
 
-    private String extractTableRows(
-            List<Word> words,
-            int imageWidth) {
+    private String reconstructRows(List<Word> words) {
 
-        List<Word> sortedWords = new ArrayList<>(words);
+        if (words == null || words.isEmpty()) {
+            return "";
+        }
 
-        sortedWords.sort(
-                Comparator.comparingInt(
-                        word -> word.getBoundingBox().y)
-        );
+        List<WordPosition> positions = new ArrayList<>();
 
-        List<List<Word>> lines = new ArrayList<>();
+        for (Word word : words) {
 
-        for (Word word : sortedWords) {
+            if (word == null
+                    || word.getText() == null
+                    || word.getText().trim().isEmpty()
+                    || word.getBoundingBox() == null) {
+                continue;
+            }
 
             Rectangle box = word.getBoundingBox();
 
-            if (box == null) {
-                continue;
-            }
+            positions.add(
+                    new WordPosition(
+                            word.getText().trim(),
+                            box.x,
+                            box.y,
+                            box.height
+                    )
+            );
+        }
 
-            int centerY = box.y + box.height / 2;
+        positions.sort(
+                Comparator.comparingInt(
+                        WordPosition::getCenterY
+                ).thenComparingInt(
+                        WordPosition::getX
+                )
+        );
 
-            List<Word> matchingLine = null;
+        List<List<WordPosition>> rows = new ArrayList<>();
 
-            for (List<Word> line : lines) {
+        for (WordPosition position : positions) {
 
-                Rectangle firstBox =
-                        line.get(0).getBoundingBox();
+            List<WordPosition> matchingRow = null;
 
-                int firstCenterY =
-                        firstBox.y + firstBox.height / 2;
+            for (List<WordPosition> row : rows) {
 
-                if (Math.abs(centerY - firstCenterY)
-                        <= LINE_TOLERANCE) {
+                int averageY = row.stream()
+                        .mapToInt(WordPosition::getCenterY)
+                        .sum() / row.size();
 
-                    matchingLine = line;
+                int tolerance = Math.max(
+                        8,
+                        position.getHeight() / 2
+                );
+
+                if (Math.abs(
+                        position.getCenterY() - averageY
+                ) <= tolerance) {
+
+                    matchingRow = row;
                     break;
                 }
             }
 
-            if (matchingLine == null) {
-                matchingLine = new ArrayList<>();
-                lines.add(matchingLine);
+            if (matchingRow == null) {
+                matchingRow = new ArrayList<>();
+                rows.add(matchingRow);
             }
 
-            matchingLine.add(word);
+            matchingRow.add(position);
         }
+
+        rows.sort(
+                Comparator.comparingInt(
+                        row -> row.stream()
+                                .mapToInt(WordPosition::getCenterY)
+                                .sum() / row.size()
+                )
+        );
 
         StringBuilder output = new StringBuilder();
 
-        boolean tableStarted = false;
+        for (List<WordPosition> row : rows) {
 
-        for (List<Word> line : lines) {
-
-            line.sort(
+            row.sort(
                     Comparator.comparingInt(
-                            word -> word.getBoundingBox().x)
+                            WordPosition::getX
+                    )
             );
 
-            StringBuilder test = new StringBuilder();
-            StringBuilder specification = new StringBuilder();
-            StringBuilder result = new StringBuilder();
-            StringBuilder unit = new StringBuilder();
+            StringBuilder line = new StringBuilder();
 
-            boolean headerFound = false;
+            for (WordPosition word : row) {
 
-            for (Word word : line) {
-
-                String value = word.getText().trim();
-
-                if (value.isEmpty()) {
-                    continue;
+                if (line.length() > 0) {
+                    line.append(" ");
                 }
 
-                String lower = value.toLowerCase();
-
-                if (lower.equals("declaration")) {
-                    tableStarted = false;
-                    break;
-                }
-
-                if (lower.equals("test")
-                        || lower.equals("specification")
-                        || lower.equals("result")
-                        || lower.equals("unit")) {
-
-                    headerFound = true;
-                }
+                line.append(word.getText());
             }
 
-            if (headerFound) {
-                tableStarted = true;
-                output.append(
-                        "Test | Specification | Result | Unit\n");
-                continue;
-            }
-
-            if (!tableStarted) {
-                continue;
-            }
-
-            for (Word word : line) {
-
-                Rectangle box = word.getBoundingBox();
-
-                if (box == null) {
-                    continue;
-                }
-
-                String value = word.getText().trim();
-
-                if (value.isEmpty()) {
-                    continue;
-                }
-
-                int centerX = box.x + box.width / 2;
-
-                double relativeX =
-                        (double) centerX / imageWidth;
-
-                if (relativeX < 0.32) {
-                    appendWord(test, value);
-
-                } else if (relativeX < 0.59) {
-                    appendWord(specification, value);
-
-                } else if (relativeX < 0.75) {
-                    appendWord(result, value);
-
-                } else {
-                    appendWord(unit, value);
-                }
-            }
-
-            if (test.length() > 0
-                    || specification.length() > 0
-                    || result.length() > 0) {
-
-                output.append(test).append(" | ")
-                        .append(specification).append(" | ")
-                        .append(result).append(" | ")
-                        .append(unit).append("\n");
+            if (line.length() > 0) {
+                output.append(line).append("\n");
             }
         }
 
-        return output.toString();
+        return output.toString().trim();
     }
 
-    private void appendWord(
-            StringBuilder builder,
-            String word) {
+    private static class WordPosition {
 
-        if (builder.length() > 0) {
-            builder.append(" ");
+        private final String text;
+        private final int x;
+        private final int y;
+        private final int height;
+
+        WordPosition(
+                String text,
+                int x,
+                int y,
+                int height) {
+
+            this.text = text;
+            this.x = x;
+            this.y = y;
+            this.height = height;
         }
 
-        builder.append(word);
+        String getText() {
+            return text;
+        }
+
+        int getX() {
+            return x;
+        }
+
+        int getHeight() {
+            return height;
+        }
+
+        int getCenterY() {
+            return y + height / 2;
+        }
     }
 
     public static class ExtractionResult {
