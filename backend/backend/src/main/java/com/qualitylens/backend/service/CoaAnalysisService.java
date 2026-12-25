@@ -58,20 +58,32 @@ public class CoaAnalysisService {
         alias("(?i)\\bbulk density\\b", "Bulk Density");
     }
 
+    /** Letterhead and header lines that end in a number but are not tests. */
+    private static final Pattern METADATA = Pattern.compile(
+            "(?i)\\b(tel|telephone|phone|mobile|fax|e-?mail|address|batch\\s*(no|number|size)|lot\\s*(no|number)"
+                    + "|(mfg|mfd|manufacturing|retest|re-test|exp|expiry)\\.?\\s*(month|date)"
+                    + "|date of \\w+|a\\.?r\\.?\\s*no|product code|name of product)\\b|@|\\+\\d{2}[\\s-]?\\d");
+
+    /** Where specification wording starts inside a parameter label. */
+    private static final Pattern SPEC_WORD = Pattern.compile(
+            "(?i)[\\s(\\[:,-]+(NMT\\b|NLT\\b|Not more than\\b|Not less than\\b|Maximum\\b|Minimum\\b"
+                    + "|Max\\b\\.?|Min\\b\\.?|Limits?(?=\\s*(?:[:=<>\\d]|$)))");
+
+    private static final Pattern PAGE_MARKER = Pattern.compile("(?m)^===== PAGE (\\d+) =====$");
+
     public Map<String, Object> analyzeText(String extractedText) {
         List<Map<String, Object>> results = new ArrayList<>();
         if (extractedText != null) {
-            parse(extractedText, results);
-        }
-
-        // OCR can lose decimal points or whole rows, so it never decides PASS or FAIL on its own.
-        if (extractedText != null && extractedText.startsWith(PdfTextExtractionService.OCR_MARKER)) {
-            for (Map<String, Object> r : results) {
-                if (!"REVIEW".equals(r.get("status"))) {
-                    r.put("status", "REVIEW");
-                    r.put("explanation", "Read by OCR from a scanned page; please verify. " + r.get("explanation"));
-                }
+            // Each page is parsed and tagged separately, so sub-certificates are never merged.
+            Matcher marker = PAGE_MARKER.matcher(extractedText);
+            int page = 1;
+            int from = 0;
+            while (marker.find()) {
+                parsePage(extractedText.substring(from, marker.start()), page, results);
+                page = Integer.parseInt(marker.group(1));
+                from = marker.end();
             }
+            parsePage(extractedText.substring(from), page, results);
         }
 
         for (String expected : EXPECTED) {
@@ -95,6 +107,24 @@ public class CoaAnalysisService {
         analysis.put("parameters", results);
         analysis.put("aiSummary", "Rule-based parameter analysis completed.");
         return analysis;
+    }
+
+    private void parsePage(String text, int page, List<Map<String, Object>> results) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        parse(text, found);
+        boolean ocr = text.trim().startsWith(PdfTextExtractionService.OCR_MARKER);
+        Set<String> seen = new HashSet<>();
+        for (Map<String, Object> r : found) {
+            // Drop only exact repeats on the same page.
+            if (!seen.add(r.get("labelOnCoa") + "|" + r.get("specification") + "|" + r.get("result"))) continue;
+            // OCR can lose decimal points or whole rows, so it never decides PASS or FAIL on its own.
+            if (ocr && !"REVIEW".equals(r.get("status"))) {
+                r.put("status", "REVIEW");
+                r.put("explanation", "Read by OCR from a scanned page; please verify. " + r.get("explanation"));
+            }
+            r.put("page", page);
+            results.add(r);
+        }
     }
 
     private void parse(String text, List<Map<String, Object>> results) {
@@ -121,6 +151,8 @@ public class CoaAnalysisService {
             String line = lines.get(i).replaceFirst("^\\d{1,2}\\s+(?=[A-Za-z])", "");
             String previous = i > start ? lines.get(i - 1) : "";
             String next = i + 1 < lines.size() ? lines.get(i + 1) : "";
+            if (METADATA.matcher(line).find()) continue; // before any comparison
+
             if (line.contains("Melting Point") || line.startsWith("Particle Size")) section = line;
 
             Matcher end = END_RESULT.matcher(line);
@@ -299,8 +331,15 @@ public class CoaAnalysisService {
 
     private Map<String, Object> row(String label, String spec, String result, String specUnit,
                                     String resultUnit, String status, String explanation, String source) {
+        String parameter = canonical(label);
+        Matcher word = SPEC_WORD.matcher(label);
+        if (word.find() && word.start() > 0) {
+            if (spec.equals("Not identified")) spec = label.substring(word.start(1)).trim();
+            if (parameter.equals(label)) parameter = label.substring(0, word.start()).trim();
+            label = label.substring(0, word.start()).trim();
+        }
         Map<String, Object> r = new LinkedHashMap<>();
-        r.put("parameter", canonical(label));
+        r.put("parameter", parameter);
         r.put("labelOnCoa", label);
         r.put("specification", spec);
         r.put("specificationUnit", specUnit);

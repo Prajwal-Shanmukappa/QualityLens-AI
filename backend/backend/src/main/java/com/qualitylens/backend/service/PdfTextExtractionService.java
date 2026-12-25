@@ -42,7 +42,6 @@ public class PdfTextExtractionService {
 
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true); // keeps each table row on one line
-            String embedded = stripper.getText(document);
 
             Tesseract tesseract = new Tesseract(); // not thread-safe, so one per request
             tesseract.setDatapath(TESSDATA_PATH);
@@ -52,37 +51,44 @@ public class PdfTextExtractionService {
             tesseract.setVariable("preserve_interword_spaces", "1");
 
             PDFRenderer renderer = new PDFRenderer(document);
+            StringBuilder text = new StringBuilder();
+            boolean usedOcr = false;
 
-            if (embedded != null && embedded.replaceAll("\\s", "").length() >= MIN_EMBEDDED_CHARS) {
-                String supplier = readLetterhead(renderer, tesseract);
-                String header = supplier == null ? ""
-                        : "Supplier : " + supplier + " (read by OCR, please verify)\n";
-                return new ExtractionResult(header + embedded, pageCount, "EMBEDDED_TEXT");
-            }
+            // Decided page by page, so a scanned certificate inside a digital PDF is not skipped.
+            for (int page = 1; page <= pageCount; page++) {
+                stripper.setStartPage(page);
+                stripper.setEndPage(page);
+                String embedded = stripper.getText(document);
+                text.append("===== PAGE ").append(page).append(" =====\n");
 
-            StringBuilder text = new StringBuilder(OCR_MARKER + "\n");
-            for (int page = 0; page < pageCount; page++) {
-                BufferedImage image = renderer.renderImageWithDPI(page, OCR_DPI, ImageType.GRAY);
+                if (embedded.replaceAll("\\s", "").length() >= MIN_EMBEDDED_CHARS) {
+                    String supplier = readLetterhead(renderer, tesseract, page - 1);
+                    if (supplier != null) {
+                        text.append("Supplier : ").append(supplier).append(" (read by OCR, please verify)\n");
+                    }
+                    text.append(embedded).append('\n');
+                    continue;
+                }
+
+                usedOcr = true;
+                BufferedImage image = renderer.renderImageWithDPI(page - 1, OCR_DPI, ImageType.GRAY);
                 try {
-                    text.append(tesseract.doOCR(image)).append('\n');
+                    text.append(OCR_MARKER).append('\n').append(tesseract.doOCR(image)).append('\n');
                 } catch (TesseractException e) {
-                    throw new IOException("OCR failed on page " + (page + 1), e);
+                    throw new IOException("OCR failed on page " + page, e);
                 } finally {
                     image.flush();
                 }
             }
 
-            if (text.toString().replace(OCR_MARKER, "").trim().isEmpty()) {
-                throw new IOException("No readable text found in PDF.");
-            }
-            return new ExtractionResult(text.toString(), pageCount, "OCR");
+            return new ExtractionResult(text.toString(), pageCount, usedOcr ? "OCR" : "EMBEDDED_TEXT");
         }
     }
 
     /** The line above the "Certificate of Analysis" title, or null if unsure. */
-    private String readLetterhead(PDFRenderer renderer, Tesseract tesseract) {
+    private String readLetterhead(PDFRenderer renderer, Tesseract tesseract, int pageIndex) {
         try {
-            BufferedImage page = renderer.renderImageWithDPI(0, OCR_DPI, ImageType.GRAY);
+            BufferedImage page = renderer.renderImageWithDPI(pageIndex, OCR_DPI, ImageType.GRAY);
             BufferedImage top = page.getSubimage(0, 0, page.getWidth(), (int) (page.getHeight() * 0.14));
             String candidate = null;
             for (String line : tesseract.doOCR(top).split("\\r?\\n")) {
