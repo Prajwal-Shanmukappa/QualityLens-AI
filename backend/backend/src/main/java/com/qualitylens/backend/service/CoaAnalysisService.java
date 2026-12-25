@@ -1,485 +1,333 @@
-
 package com.qualitylens.backend.service;
 
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.regex.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/**
+ * Reads a CoA one table row at a time. Expects the text from
+ * PdfTextExtractionService, where each table row is on one line.
+ * Anything that cannot be compared with confidence is REVIEW, never PASS.
+ */
 @Service
 public class CoaAnalysisService {
 
-    private final GeminiService geminiService;
-
-    public CoaAnalysisService(GeminiService geminiService) {
-        this.geminiService = geminiService;
-    }
-
-    private static final Map<String, List<String>> ALIASES =
-            new LinkedHashMap<>();
-
-    static {
-        ALIASES.put("Assay",
-                Arrays.asList("Assay"));
-
-        ALIASES.put("pH",
-                Arrays.asList("pH"));
-
-        ALIASES.put("Moisture",
-                Arrays.asList("Moisture", "Loss on Drying",
-                        "Loss on drying", "LOD"));
-
-        ALIASES.put("Appearance",
-                Arrays.asList("Appearance", "Description"));
-
-        ALIASES.put("Sulphated Ash",
-                Arrays.asList("Sulphated Ash", "Sulphated ash",
-                        "Sulphated Residue"));
-
-        ALIASES.put("Chloride",
-                Arrays.asList("Chloride"));
-
-        ALIASES.put("Impurity K",
-                Arrays.asList("Impurity K"));
-
-        ALIASES.put("Bulk Density",
-                Arrays.asList("Bulk Density"));
-    }
-
+    private static final String NUM = "\\d+(?:\\.\\d+)?";
     private static final String UNIT =
-            "%|ppm|ppb|g/ml|mg/ml|kg/m3";
+            "(?:%(?:\\s*(?:w/w|w/v|v/v))?|ppm|ppb|g/ml|g/cm3|mg/kg|mg/g|cfu/g|°\\s*C)";
+    private static final String COMPARATOR =
+            "(?:NMT|NLT|Not more than|Not less than|not greater than|Maximum|Minimum|Max\\.?|Min\\.?|<=|>=|<|>)";
 
     private static final Pattern RANGE = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*(" + UNIT + ")?\\s*" +
-            "(?:-|–|—|to)\\s*" +
-            "(\\d+(?:\\.\\d+)?)\\s*(" + UNIT + ")?",
-            Pattern.CASE_INSENSITIVE
-    );
-
+            "(?i)(?<![\\w.])(" + NUM + ")\\s*(" + UNIT + ")?\\s*(?:-|\\bto\\b)\\s*("
+                    + NUM + ")\\s*(" + UNIT + ")?(?:\\s*of\\s+\\S+)?");
     private static final Pattern LIMIT = Pattern.compile(
-            "(NMT|NLT|NOT MORE THAN|NOT LESS THAN|" +
-            "MAXIMUM|MINIMUM|MAX\\.?|MIN\\.?|<=|>=|<|>)" +
-            "\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*(" +
-            UNIT + ")?",
-            Pattern.CASE_INSENSITIVE
-    );
+            "(?i)(?<![A-Za-z])(" + COMPARATOR + ")\\s*[:=]?\\s*(" + NUM + ")\\s*(" + UNIT + ")?");
 
-    private static final Pattern NUMBER_UNIT = Pattern.compile(
-            "(?<![A-Za-z])(-?\\d+(?:\\.\\d+)?)\\s*(" +
-            UNIT + ")?",
-            Pattern.CASE_INSENSITIVE
-    );
+    // The result is whatever closes the line.
+    private static final Pattern END_RESULT = Pattern.compile(
+            "(?i)(?:^|\\s)((?:[<>]\\s*)?" + NUM + "\\s*(?:" + UNIT + ")?|Not Detected|N\\.?D\\.?"
+                    + "|Does not compl(?:y|ies)|Not compl(?:ying|ies)|Non[- ]?compliant|Fails|Complies|Conforms)\\.?$");
+    private static final Pattern VALUE = Pattern.compile(
+            "(?i)([<>])?\\s*(" + NUM + ")\\s*(" + UNIT + ")?");
+
+    private static final Pattern SUB_RESULT = Pattern.compile("(?i)^Result\\s*-\\s*([A-Z])\\b.*");
+
+    /** Always listed, even when the CoA has no such row. Edit to suit the product. */
+    private static final List<String> EXPECTED = Arrays.asList(
+            "Assay", "pH", "Moisture", "Appearance", "Sulphated Ash",
+            "Chloride", "Impurity K", "Bulk Density");
+
+    /** Label on the CoA -> standard name. First match wins. */
+    private static final Map<Pattern, String> ALIASES = new LinkedHashMap<>();
+
+    private static void alias(String regex, String name) {
+        ALIASES.put(Pattern.compile(regex), name);
+    }
+
+    static {
+        alias("(?i)\\b(description|appearance)\\b", "Appearance");
+        alias("(?i)\\b(loss on drying|moisture|water content|water by)\\b|^water\\b(?!.*soluble)|\\bLOD\\b", "Moisture");
+        alias("(?i)\\bchlorides?\\b(?!.*soluble)", "Chloride");
+        alias("(?i)\\b(sulph?ated ash|residue on ignition)\\b", "Sulphated Ash");
+        alias("(?i)\\bassay\\b", "Assay");
+        alias("\\bpH\\b", "pH"); // case-sensitive: "Ph. Eur." is not pH
+        alias("(?i)\\bheavy metals?\\b", "Heavy Metals");
+        alias("(?i)\\bbulk density\\b", "Bulk Density");
+    }
 
     public Map<String, Object> analyzeText(String extractedText) {
-
-        if (extractedText == null ||
-                extractedText.trim().isEmpty()) {
-            return emptyAnalysis();
-        }
-
-        String normalized = extractedText
-                .replace('\u00A0', ' ')
-                .replace("−", "-");
-
-        List<String> lines = Arrays.asList(
-                normalized.split("\\r?\\n")
-        );
-
         List<Map<String, Object>> results = new ArrayList<>();
-
-        for (String parameter : ALIASES.keySet()) {
-            results.add(analyzeParameter(parameter, lines));
+        if (extractedText != null) {
+            parse(extractedText, results);
         }
 
-        int pass = 0;
-        int fail = 0;
-        int review = 0;
-
-        for (Map<String, Object> item : results) {
-            String status = String.valueOf(item.get("status"));
-
-            if ("PASS".equals(status)) {
-                pass++;
-            } else if ("FAIL".equals(status)) {
-                fail++;
-            } else {
-                review++;
+        // OCR can lose decimal points or whole rows, so it never decides PASS or FAIL on its own.
+        if (extractedText != null && extractedText.startsWith(PdfTextExtractionService.OCR_MARKER)) {
+            for (Map<String, Object> r : results) {
+                if (!"REVIEW".equals(r.get("status"))) {
+                    r.put("status", "REVIEW");
+                    r.put("explanation", "Read by OCR from a scanned page; please verify. " + r.get("explanation"));
+                }
             }
         }
 
+        for (String expected : EXPECTED) {
+            if (results.stream().noneMatch(r -> expected.equals(r.get("parameter")))) {
+                results.add(row(expected, "Not present in document", "Not present in document",
+                        "", "", "REVIEW", "No row for this parameter was found.", ""));
+            }
+        }
+
+        long pass = results.stream().filter(r -> "PASS".equals(r.get("status"))).count();
+        long fail = results.stream().filter(r -> "FAIL".equals(r.get("status"))).count();
+        long review = results.size() - pass - fail;
+
         Map<String, Object> analysis = new LinkedHashMap<>();
-
         analysis.put("overallStatus",
-                fail > 0 ? "FAIL" : review > 0 ? "REVIEW" : "PASS");
-
+                fail > 0 ? "FAIL" : (review > 0 || pass == 0) ? "REVIEW" : "PASS");
         analysis.put("totalParameters", results.size());
-        analysis.put("passCount", pass);
-        analysis.put("failCount", fail);
-        analysis.put("reviewCount", review);
+        analysis.put("passCount", (int) pass);
+        analysis.put("failCount", (int) fail);
+        analysis.put("reviewCount", (int) review);
         analysis.put("parameters", results);
-
-        // Keep Gemini optional so a slow AI response does not
-        // prevent the rule-based analysis from being returned.
-        analysis.put("aiSummary",
-                "Rule-based parameter analysis completed.");
-
+        analysis.put("aiSummary", "Rule-based parameter analysis completed.");
         return analysis;
     }
 
-    private Map<String, Object> analyzeParameter(
-            String parameter, List<String> lines) {
+    private void parse(String text, List<Map<String, Object>> results) {
+        List<String> lines = new ArrayList<>();
+        for (String raw : text.split("\\r?\\n")) {
+            String line = raw.replace('\u00A0', ' ')
+                    .replace('−', '-').replace('–', '-').replace('—', '-')
+                    .replace("≤", "<=").replace("≥", ">=")
+                    .replaceAll("\\s+", " ").trim();
+            if (!line.isEmpty()) lines.add(line);
+        }
 
-        String specification = null;
-        String resultValue = null;
-        String sourceLine = "";
-        String status = "REVIEW";
-        String explanation;
+        // Only read below the table header, so header fields are not treated as tests.
+        int start = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).matches("(?i).*\\bSpecification\\b.*\\bResult\\b.*")) {
+                start = i + 1;
+                break;
+            }
+        }
 
-        boolean found = false;
+        String section = null;
+        for (int i = start; i < lines.size(); i++) {
+            String line = lines.get(i).replaceFirst("^\\d{1,2}\\s+(?=[A-Za-z])", "");
+            String previous = i > start ? lines.get(i - 1) : "";
+            String next = i + 1 < lines.size() ? lines.get(i + 1) : "";
+            if (line.contains("Melting Point") || line.startsWith("Particle Size")) section = line;
 
-        for (String line : lines) {
-
-            String alias = findAlias(line, parameter);
-
-            if (alias == null) {
+            Matcher end = END_RESULT.matcher(line);
+            if (!end.find()) {
+                Matcher description = Pattern.compile(
+                        "^(?:Description|Appearance)\\s+(.+)\\s+([A-Z][^A-Z]*)$").matcher(line);
+                if (description.matches()) {
+                    results.add(textRow("Appearance", description.group(1), description.group(2)));
+                }
                 continue;
             }
 
-            found = true;
-            sourceLine = line.trim();
+            String value = end.group(1).trim();
+            String head = line.substring(0, end.start()).trim();
+            boolean verdict = value.matches("(?i).*(compl|conform|fails).*");
 
-            String remaining = removeAlias(line, alias);
+            Matcher sub = SUB_RESULT.matcher(line);
+            if (sub.matches()) {
+                String name = (section == null ? "" : section.replaceFirst("^[A-Z]\\.\\s*", "") + " ")
+                        + "(Result " + sub.group(1).toUpperCase() + ")";
+                String block = previous + " " + next;
+                results.add(numericRow(name, find(block), value, block));
+                continue;
+            }
 
-            if ("Appearance".equals(parameter)) {
+            // Wrapped specification text belonging to a neighbouring "Result- X" row.
+            if (SUB_RESULT.matcher(next).matches() || SUB_RESULT.matcher(previous).matches()) {
+                if (head.isEmpty() || line.matches("(?i).*(obtained|determination|difference).*")
+                        || RANGE.matcher(line).matches()) continue;
+            }
 
-                String[] appearance = extractAppearance(remaining);
-
-                if (appearance != null) {
-                    specification = appearance[0];
-                    resultValue = appearance[1];
-
-                    status = normalizeAppearance(appearance[0])
-                            .equals(normalizeAppearance(appearance[1]))
-                            ? "PASS" : "REVIEW";
-
-                    explanation = "Appearance specification and result compared.";
+            Spec spec = find(head);
+            if (spec != null) {
+                String name = head.substring(0, spec.start).trim();
+                if (name.isEmpty()) { // label wrapped around the values
+                    name = previous + (previous.contains("(") && !previous.contains(")") ? " " + next : "");
+                }
+                if (verdict) {
+                    results.add(verdictRow(name, head.substring(spec.start), value));
                 } else {
-                    explanation =
-                            "Appearance was detected, but both values could not be separated reliably.";
+                    results.add(numericRow(name, spec, value, line));
                 }
-
-                return createResult(parameter, specification,
-                        resultValue, status, explanation, sourceLine);
+            } else if (verdict) {
+                if (head.matches("(?i).*infrared.*") && !previous.isEmpty()) {
+                    results.add(verdictRow(head, previous + " " + next, value));
+                } else if (head.matches("(?i).*soluble.*")) {
+                    results.add(verdictRow("Solubility", head.replaceFirst("^Solubility\\s+", ""), value));
+                } else {
+                    results.add(verdictRow(head, "Not identified", value));
+                }
+            } else if (!head.isEmpty() && !line.matches("(?i)^(page|date)\\b.*")) {
+                // A row that ends in a value but has no readable limit is shown, not dropped.
+                results.add(row(head, "Not identified", value, "", "", "REVIEW",
+                        "No specification limit could be read for this row.", line));
             }
+        }
+    }
 
-            Matcher limitMatcher = LIMIT.matcher(remaining);
-            Matcher rangeMatcher = RANGE.matcher(remaining);
+    private static final class Spec {
+        Double min, max;
+        boolean strictMin, strictMax;
+        String unit = "", display;
+        int start;
+    }
 
-            int specEnd;
-            String specUnit;
-            boolean isRange;
-
-            if (limitMatcher.find()) {
-                specification = limitMatcher.group().trim();
-                specEnd = limitMatcher.end();
-                specUnit = normalizeUnit(limitMatcher.group(3));
-                isRange = false;
-
-            } else if (rangeMatcher.find()) {
-                specification = rangeMatcher.group().trim();
-                specEnd = rangeMatcher.end();
-                specUnit = normalizeUnit(
-                        firstNonEmpty(
-                                rangeMatcher.group(2),
-                                rangeMatcher.group(4)
-                        )
-                );
-                isRange = true;
-
+    private Spec find(String text) {
+        Matcher m = RANGE.matcher(text);
+        if (m.find()) {
+            Spec s = new Spec();
+            s.min = Double.parseDouble(m.group(1));
+            s.max = Double.parseDouble(m.group(3));
+            String low = unit(m.group(2));
+            String high = unit(m.group(4));
+            s.unit = high.isEmpty() ? low : high;
+            if (!low.isEmpty() && !high.isEmpty() && !base(low).equals(base(high))) s.unit = "mixed";
+            s.display = m.group(1) + " - " + m.group(3) + (s.unit.isEmpty() ? "" : " " + s.unit);
+            s.start = m.start();
+            return s;
+        }
+        m = LIMIT.matcher(text);
+        if (m.find()) {
+            Spec s = new Spec();
+            String op = m.group(1).toLowerCase();
+            double limit = Double.parseDouble(m.group(2));
+            if (op.equals("nlt") || op.startsWith("not less") || op.startsWith("min") || op.startsWith(">")) {
+                s.min = limit;
+                s.strictMin = op.equals(">");
             } else {
-                explanation =
-                        "Parameter label found, but its specification was not found in the same OCR row.";
-                continue;
+                s.max = limit;
+                s.strictMax = op.equals("<");
             }
-
-            String after = remaining.substring(specEnd);
-
-            String[] extracted = findResult(
-                    after, specUnit, isRange
-            );
-
-            if (extracted == null) {
-                explanation =
-                        "Specification found, but no reliably associated result was found in the same OCR row.";
-                continue;
-            }
-
-            resultValue = extracted[0];
-
-            status = compare(
-                    parameter, resultValue, specification
-            );
-
-            explanation = "PASS".equals(status)
-                    ? "Result meets the extracted specification."
-                    : "FAIL".equals(status)
-                    ? "Result is outside the extracted specification."
-                    : "Result requires human verification.";
-
-            return createResult(parameter, specification,
-                    resultValue, status, explanation, sourceLine);
+            s.unit = unit(m.group(3));
+            s.display = m.group(1) + " " + m.group(2) + (s.unit.isEmpty() ? "" : " " + s.unit);
+            s.start = m.start();
+            return s;
         }
-
-        if (!found) {
-            specification = "Not present in document";
-            resultValue = "Not present in document";
-
-            explanation =
-                    "The parameter label was not found in the extracted OCR text.";
-        } else {
-            explanation =
-                    "The parameter was detected, but its own specification and result could not be reliably extracted.";
-        }
-
-        return createResult(parameter, specification,
-                resultValue, status, explanation, sourceLine);
-    }
-
-    private String[] findResult(
-            String text,
-            String specificationUnit,
-            boolean isRange) {
-
-        Matcher matcher = NUMBER_UNIT.matcher(text);
-
-        String selectedNumber = null;
-        String selectedUnit = null;
-
-        while (matcher.find()) {
-
-            String number = matcher.group(1);
-            String unit = normalizeUnit(matcher.group(2));
-
-            // Prefer a result with the same unit as the specification.
-            if (!specificationUnit.isEmpty()) {
-                if (!specificationUnit.equals(unit)) {
-                    continue;
-                }
-            }
-
-            // Ignore bare digits when the specification has a unit.
-            if (!specificationUnit.isEmpty() && unit.isEmpty()) {
-                continue;
-            }
-
-            selectedNumber = number;
-            selectedUnit = unit;
-        }
-
-        if (selectedNumber == null) {
-            return null;
-        }
-
-        String value = selectedNumber +
-                (selectedUnit.isEmpty() ? "" : " " + selectedUnit);
-
-        return new String[]{value};
-    }
-
-    private String findAlias(String line, String parameter) {
-
-        for (String alias : ALIASES.get(parameter)) {
-
-            String regex = "(?i)(?<![A-Za-z])" +
-                    Pattern.quote(alias) +
-                    "(?![A-Za-z])";
-
-            if (Pattern.compile(regex).matcher(line).find()) {
-                return alias;
-            }
-        }
-
         return null;
     }
 
-    private String removeAlias(String line, String alias) {
-
-        return line.replaceFirst(
-                "(?i)(?<![A-Za-z])" +
-                        Pattern.quote(alias) +
-                        "(?![A-Za-z])",
-                " "
-        ).trim();
-    }
-
-    private String[] extractAppearance(String text) {
-
-        String cleaned = text
-                .replaceAll("[|\\t]+", " ")
-                .replaceAll("\\s+", " ")
-                .trim();
-
-        Matcher matcher = Pattern.compile(
-                "(?i)(white\\s+or\\s+almost\\s+white\\s+" +
-                "crystalline\\s+powder)" +
-                "\\s+(white\\s+crystalline\\s+powder)"
-        ).matcher(cleaned);
-
-        if (matcher.find()) {
-            return new String[]{
-                    matcher.group(1).trim(),
-                    matcher.group(2).trim()
-            };
+    private Map<String, Object> numericRow(String label, Spec spec, String value, String source) {
+        String name = canonical(label);
+        if (spec == null) {
+            return row(label, "Not identified", value, "", "", "REVIEW",
+                    "No specification limit could be read for this row.", source);
+        }
+        if (value.matches("(?i)not detected|n\\.?d\\.?")) {
+            boolean upperOnly = spec.max != null && spec.min == null;
+            return row(label, spec.display, value, spec.unit, "", upperOnly ? "PASS" : "REVIEW",
+                    upperOnly ? "Reported as not detected against an upper limit."
+                            : "'Not Detected' cannot be checked against a lower limit.", source);
         }
 
+        Matcher m = VALUE.matcher(value);
+        if (!m.matches()) {
+            return row(label, spec.display, value, spec.unit, "", "REVIEW",
+                    "The result is not a number.", source);
+        }
+        String sign = m.group(1);
+        double actual = Double.parseDouble(m.group(2));
+        String unit = unit(m.group(3));
+        String shown = (sign == null ? "" : sign) + m.group(2) + (unit.isEmpty() ? "" : " " + unit);
+
+        String problem = sanity(name, spec, actual, unit);
+        if (problem != null) {
+            return row(label, spec.display, shown, spec.unit, unit, "REVIEW", problem, source);
+        }
+
+        boolean ok = (spec.min == null || (spec.strictMin ? actual > spec.min : actual >= spec.min))
+                && (spec.max == null || (spec.strictMax ? actual < spec.max : actual <= spec.max));
+
+        if (sign != null) { // "<0.05" is a bound, not a measured value
+            ok = sign.equals("<") && spec.min == null && actual <= spec.max;
+            return row(label, spec.display, shown, spec.unit, unit, ok ? "PASS" : "REVIEW",
+                    "The result is reported as a bound.", source);
+        }
+
+        return row(label, spec.display, shown, spec.unit, unit, ok ? "PASS" : "FAIL",
+                name + " result " + shown + (ok ? " meets " : " is outside ") + spec.display + ".", source);
+    }
+
+    private String sanity(String name, Spec spec, double actual, String unit) {
+        if (!base(spec.unit).equals(base(unit))) {
+            return "Units differ or are missing (specification '" + spec.unit + "', result '" + unit + "').";
+        }
+        if (spec.min != null && spec.max != null && spec.min > spec.max) {
+            return "The lower limit is above the upper limit.";
+        }
+        double[] numbers = {actual, spec.min == null ? actual : spec.min, spec.max == null ? actual : spec.max};
+        for (double n : numbers) {
+            if (name.equals("pH") && (n < 0 || n > 14)) return "pH must be between 0 and 14.";
+            // Assay limits above 100 % are normal.
+            double ceiling = name.equals("Assay") ? 120 : 100;
+            if (base(unit).equals("%") && n > ceiling) return "Impossible percentage: " + n + ".";
+        }
+        if (name.equals("Assay") && !base(unit).equals("%")) {
+            return "Assay is expected as a percentage; check this row.";
+        }
         return null;
     }
 
-    private String normalizeAppearance(String text) {
-        return text.toLowerCase()
-                .replaceAll("or\\s+almost", "")
-                .replaceAll("[^a-z]", "");
+    private Map<String, Object> textRow(String name, String spec, String result) {
+        // "White or almost white X" accepts "White X" and "Almost white X".
+        boolean ok = clean(result).equals(clean(spec))
+                || clean(result).equals(clean(spec.replaceAll("(?i)\\b(\\w+) or almost \\1\\b", "$1")))
+                || clean(result).equals(clean(spec.replaceAll("(?i)\\b(\\w+) or (almost \\1)\\b", "$2")));
+        return row(name, spec, result, "", "", ok ? "PASS" : "REVIEW",
+                ok ? "The description matches the specification."
+                        : "Wording differs; please compare manually.", name + " " + spec + " " + result);
     }
 
-    private String normalizeUnit(String unit) {
-        return unit == null ? "" : unit.toLowerCase().trim();
+    private Map<String, Object> verdictRow(String name, String spec, String verdict) {
+        boolean ok = verdict.matches("(?i)complies|conforms");
+        return row(name, spec, verdict, "", "", ok ? "PASS" : "FAIL",
+                "Verdict as declared on the CoA: " + verdict + ".", name + " " + spec + " " + verdict);
     }
 
-    private String firstNonEmpty(String a, String b) {
-        return a != null && !a.trim().isEmpty() ? a : b;
+    private Map<String, Object> row(String label, String spec, String result, String specUnit,
+                                    String resultUnit, String status, String explanation, String source) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("parameter", canonical(label));
+        r.put("labelOnCoa", label);
+        r.put("specification", spec);
+        r.put("specificationUnit", specUnit);
+        r.put("result", result);
+        r.put("resultUnit", resultUnit);
+        r.put("status", status);
+        r.put("explanation", explanation);
+        r.put("sourceLine", source);
+        return r;
     }
 
-    private String compare(
-            String parameter,
-            String result,
-            String specification) {
-
-        try {
-            Matcher resultMatcher = NUMBER_UNIT.matcher(result);
-
-            if (!resultMatcher.find()) {
-                return "REVIEW";
-            }
-
-            double actual =
-                    Double.parseDouble(resultMatcher.group(1));
-
-            String resultUnit =
-                    normalizeUnit(resultMatcher.group(2));
-
-            if ("pH".equalsIgnoreCase(parameter) &&
-                    (actual < 0 || actual > 14)) {
-                return "REVIEW";
-            }
-
-            Matcher range = RANGE.matcher(specification);
-
-            if (range.find()) {
-
-                double min = Double.parseDouble(range.group(1));
-                double max = Double.parseDouble(range.group(3));
-
-                String unit = normalizeUnit(
-                        firstNonEmpty(range.group(2), range.group(4))
-                );
-
-                if (min > max || !compatible(unit, resultUnit)) {
-                    return "REVIEW";
-                }
-
-                return actual >= min && actual <= max
-                        ? "PASS" : "FAIL";
-            }
-
-            Matcher limit = LIMIT.matcher(specification);
-
-            if (limit.find()) {
-
-                String operator = limit.group(1).toUpperCase();
-                double value = Double.parseDouble(limit.group(2));
-                String unit = normalizeUnit(limit.group(3));
-
-                if (!compatible(unit, resultUnit)) {
-                    return "REVIEW";
-                }
-
-                if ("pH".equalsIgnoreCase(parameter) &&
-                        value > 14) {
-                    return "REVIEW";
-                }
-
-                if (Arrays.asList(
-                        "NMT", "NOT MORE THAN", "MAXIMUM",
-                        "MAX", "MAX.", "<=", "<"
-                ).contains(operator)) {
-                    return operator.equals("<")
-                            ? (actual < value ? "PASS" : "FAIL")
-                            : (actual <= value ? "PASS" : "FAIL");
-                }
-
-                if (Arrays.asList(
-                        "NLT", "NOT LESS THAN", "MINIMUM",
-                        "MIN", "MIN.", ">=", ">"
-                ).contains(operator)) {
-                    return operator.equals(">")
-                            ? (actual > value ? "PASS" : "FAIL")
-                            : (actual >= value ? "PASS" : "FAIL");
-                }
-            }
-
-        } catch (Exception e) {
-            return "REVIEW";
+    private static String canonical(String label) {
+        for (Map.Entry<Pattern, String> e : ALIASES.entrySet()) {
+            if (e.getKey().matcher(label).find()) return e.getValue();
         }
-
-        return "REVIEW";
+        return label;
     }
 
-    private boolean compatible(String spec, String actual) {
-        return spec.isEmpty() || actual.isEmpty() ||
-                spec.equalsIgnoreCase(actual);
+    private static String unit(String u) {
+        return u == null ? "" : u.replaceAll("(?i)%\\s*(?=[wv]/)", "% ").replaceAll("°\\s*", "°").trim();
     }
 
-    private Map<String, Object> createResult(
-            String parameter,
-            String specification,
-            String result,
-            String status,
-            String explanation,
-            String sourceLine) {
-
-        Map<String, Object> item = new LinkedHashMap<>();
-
-        item.put("parameter", parameter);
-        item.put("specification",
-                specification == null ? "Not identified" : specification);
-        item.put("result",
-                result == null ? "Not identified" : result);
-        item.put("status", status);
-        item.put("explanation", explanation);
-        item.put("sourceLine", sourceLine);
-
-        System.out.println(
-                "[COA] " + parameter +
-                " | Specification: " + specification +
-                " | Result: " + result +
-                " | Status: " + status
-        );
-
-        return item;
+    private static String base(String u) {
+        return u.startsWith("%") ? "%" : u.toLowerCase();
     }
 
-    private Map<String, Object> emptyAnalysis() {
-
-        Map<String, Object> result = new LinkedHashMap<>();
-
-        result.put("overallStatus", "REVIEW");
-        result.put("totalParameters", 0);
-        result.put("passCount", 0);
-        result.put("failCount", 0);
-        result.put("reviewCount", 0);
-        result.put("parameters", new ArrayList<>());
-        result.put("aiSummary", "No readable text was extracted.");
-
-        return result;
+    private static String clean(String s) {
+        return s.toLowerCase().replaceAll("[^a-z0-9]", "");
     }
 }

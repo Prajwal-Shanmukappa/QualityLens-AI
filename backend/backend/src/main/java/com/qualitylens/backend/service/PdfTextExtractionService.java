@@ -1,4 +1,3 @@
-
 package com.qualitylens.backend.service;
 
 import net.sourceforge.tess4j.Tesseract;
@@ -15,107 +14,92 @@ import org.springframework.web.multipart.MultipartFile;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 
+/**
+ * Uses the PDF's own text when it has any, and OCR only for what is an image:
+ * the letterhead, or every page of a scanned document.
+ */
 @Service
 public class PdfTextExtractionService {
 
+    /** First line of the text when the whole document had to be OCRed. */
+    public static final String OCR_MARKER = "[OCR]";
+
     private static final int OCR_DPI = 250;
-    private static final int MAX_OCR_PAGES = 20;
+    private static final int MAX_PAGES = 20;
+    private static final int MIN_EMBEDDED_CHARS = 200;
 
-    private static final String TESSDATA_PATH =
-            "/usr/share/tesseract-ocr/5/tessdata";
+    private static final String TESSDATA_PATH = System.getenv()
+            .getOrDefault("TESSDATA_PREFIX", "/usr/share/tesseract-ocr/5/tessdata");
 
-    public ExtractionResult extract(MultipartFile file)
-            throws IOException {
+    public ExtractionResult extract(MultipartFile file) throws IOException {
 
-        long startTime = System.currentTimeMillis();
-
-        try (PDDocument document =
-                     PDDocument.load(file.getInputStream())) {
+        try (PDDocument document = PDDocument.load(file.getInputStream())) {
 
             int pageCount = document.getNumberOfPages();
-
-            if (pageCount < 1 || pageCount > MAX_OCR_PAGES) {
-                throw new IOException(
-                        "PDF must contain between 1 and " +
-                                MAX_OCR_PAGES + " pages."
-                );
+            if (pageCount < 1 || pageCount > MAX_PAGES) {
+                throw new IOException("PDF must contain between 1 and " + MAX_PAGES + " pages.");
             }
 
-            String embeddedText =
-                    new PDFTextStripper().getText(document);
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true); // keeps each table row on one line
+            String embedded = stripper.getText(document);
 
-            Tesseract tesseract = new Tesseract();
-
+            Tesseract tesseract = new Tesseract(); // not thread-safe, so one per request
             tesseract.setDatapath(TESSDATA_PATH);
             tesseract.setLanguage("eng");
             tesseract.setOcrEngineMode(1);
             tesseract.setPageSegMode(6);
-
-            // Preserve spaces between table columns where possible.
-            tesseract.setTessVariable(
-                    "preserve_interword_spaces", "1"
-            );
+            tesseract.setVariable("preserve_interword_spaces", "1");
 
             PDFRenderer renderer = new PDFRenderer(document);
 
-            StringBuilder ocrText = new StringBuilder();
+            if (embedded != null && embedded.replaceAll("\\s", "").length() >= MIN_EMBEDDED_CHARS) {
+                String supplier = readLetterhead(renderer, tesseract);
+                String header = supplier == null ? ""
+                        : "Supplier : " + supplier + " (read by OCR, please verify)\n";
+                return new ExtractionResult(header + embedded, pageCount, "EMBEDDED_TEXT");
+            }
 
+            StringBuilder text = new StringBuilder(OCR_MARKER + "\n");
             for (int page = 0; page < pageCount; page++) {
-
-                BufferedImage image =
-                        renderer.renderImageWithDPI(
-                                page,
-                                OCR_DPI,
-                                ImageType.GRAY
-                        );
-
+                BufferedImage image = renderer.renderImageWithDPI(page, OCR_DPI, ImageType.GRAY);
                 try {
-                    String pageText = tesseract.doOCR(image);
-
-                    ocrText.append("\n===== PAGE ")
-                            .append(page + 1)
-                            .append(" =====\n")
-                            .append(pageText == null ? "" : pageText);
-
+                    text.append(tesseract.doOCR(image)).append('\n');
                 } catch (TesseractException e) {
-                    throw new IOException(
-                            "OCR failed on page " + (page + 1),
-                            e
-                    );
+                    throw new IOException("OCR failed on page " + (page + 1), e);
                 } finally {
                     image.flush();
                 }
             }
 
-            String finalText =
-                    "EMBEDDED TEXT:\n" +
-                    (embeddedText == null ? "" : embeddedText) +
-                    "\n\nOCR TEXT:\n" +
-                    ocrText;
-
-            if (finalText.trim().isEmpty()) {
-                throw new IOException(
-                        "No readable text found in PDF."
-                );
+            if (text.toString().replace(OCR_MARKER, "").trim().isEmpty()) {
+                throw new IOException("No readable text found in PDF.");
             }
-
-            long elapsed =
-                    System.currentTimeMillis() - startTime;
-
-            System.out.println("========== OCR PERFORMANCE ==========");
-            System.out.println("Pages: " + pageCount);
-            System.out.println("OCR DPI: " + OCR_DPI);
-            System.out.println("Processing time: " + elapsed + " ms");
-            System.out.println("========== FINAL EXTRACTED TEXT ==========");
-            System.out.println(finalText);
-            System.out.println("========== END FINAL EXTRACTED TEXT ==========");
-
-            return new ExtractionResult(
-                    finalText,
-                    pageCount,
-                    "SINGLE_PASS_OCR"
-            );
+            return new ExtractionResult(text.toString(), pageCount, "OCR");
         }
+    }
+
+    /** The line above the "Certificate of Analysis" title, or null if unsure. */
+    private String readLetterhead(PDFRenderer renderer, Tesseract tesseract) {
+        try {
+            BufferedImage page = renderer.renderImageWithDPI(0, OCR_DPI, ImageType.GRAY);
+            BufferedImage top = page.getSubimage(0, 0, page.getWidth(), (int) (page.getHeight() * 0.14));
+            String candidate = null;
+            for (String line : tesseract.doOCR(top).split("\\r?\\n")) {
+                if (line.toLowerCase().contains("certificate of analysis")) {
+                    return candidate;
+                }
+                String clean = line.replaceAll("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}.)]+$", "")
+                        .replaceAll("\\s+", " ");
+                if (clean.length() >= 4) {
+                    candidate = clean;
+                }
+            }
+        } catch (Exception | UnsatisfiedLinkError e) {
+            // The supplier is optional; do not fail the analysis because of it.
+            System.out.println("Letterhead OCR failed: " + e.getMessage());
+        }
+        return null;
     }
 
     public static class ExtractionResult {
@@ -124,11 +108,7 @@ public class PdfTextExtractionService {
         private final int pageCount;
         private final String method;
 
-        public ExtractionResult(
-                String text,
-                int pageCount,
-                String method) {
-
+        public ExtractionResult(String text, int pageCount, String method) {
             this.text = text;
             this.pageCount = pageCount;
             this.method = method;
