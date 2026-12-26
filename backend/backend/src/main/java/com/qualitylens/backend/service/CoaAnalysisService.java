@@ -17,15 +17,31 @@ public class CoaAnalysisService {
     private static final List<String> REQUIRED = List.of();
 
     private static final String NUM = "\\d+(?:\\.\\d+)?";
-    private static final String UNIT = "(?:%(?:\\s*(?:w/w|w/v|v/v))?|ppm|ppb|g/ml|g/cm3|mg/kg|mg/g|cfu/g|°\\s*C)";
+    private static final String UNIT = "(?:%(?:\\s*(?:w/w|w/v|v/v))?|ppm|ppb|g/ml|gm/ml|g/cm3|mg/kg|mg/g|cfu/g|cfu/ml|°\\s*C)";
 
     private static final Pattern RANGE = Pattern.compile(
             "(?i)(?<![\\w.])(" + NUM + ")\\s*(" + UNIT + ")?\\s*(?:-|\\bto\\b)\\s*(" + NUM + ")\\s*(" + UNIT + ")?");
     private static final Pattern LIMIT = Pattern.compile(
-            "(?i)(?<![A-Za-z])(NMT|NLT|Not more than|Not less than|not greater than|Maximum|Minimum|Max\\.?|Min\\.?|<=|>=|<|>)"
+            "(?i)(?<![A-Za-z])(NMT|NLT|Not more than|Not less than|not greater than|More than|Greater than|Less than|Maximum|Minimum|Max\\.?|Min\\.?|<=|>=|<|>)"
                     + "\\s*[:=]?\\s*(" + NUM + ")\\s*(" + UNIT + ")?");
     private static final Pattern VALUE = Pattern.compile(
             "(?i)^([<>])?\\s*(" + NUM + ")\\s*(" + UNIT + ")?\\.?$");
+    private static final Pattern BETWEEN = Pattern.compile(
+            "(?i)\\bbetween\\s*(" + NUM + ")\\s*(" + UNIT + ")?\\s*and\\s*(" + NUM + ")\\s*(" + UNIT + ")?");
+    private static final Pattern PLUS_MINUS = Pattern.compile(
+            "(?i)(" + NUM + ")\\s*(" + UNIT + ")?\\s*±\\s*(" + NUM + ")\\s*(" + UNIT + ")?");
+    private static final Pattern RANGE_RESULT = Pattern.compile("(?i)^" + RANGE.pattern().substring(4) + "$");
+    /** Specification and result that ended up in one cell, e.g. "NMT 0.05% 0.072% - FAIL". */
+    private static final Pattern MERGED = Pattern.compile("(?i)^((?:" + LIMIT.pattern().substring(4)
+            + "|" + RANGE.pattern().substring(4) + "))\\s+((?:" + NUM + ")\\s*(?:" + UNIT + ")?)$");
+    private static final Pattern VERDICT_SUFFIX = Pattern.compile(
+            "(?i)(?<=[\\dC%m])\\s*[-|:]?\\s*\\b(pass|passed|fail|failed|complies|conforms|does not comply)\\s*$");
+    private static final Pattern SOLUBILITY = Pattern.compile(
+            "(?i)(?:(?:very|freely|sparingly|slightly|practically)\\s+)*(?:in)?soluble\\s+in\\s+.+?"
+                    + "(?=\\s*(?:[,;.]|\\band\\b)?\\s*(?:(?:very|freely|sparingly|slightly|practically)\\s+)*(?:in)?soluble\\s+in\\b|\\s*[;.]?$)");
+    private static final Pattern VERDICT = Pattern.compile(
+            "(?i)\\b(?:does not comply|not complies|complies|conforms|passes|passed|pass|failed|fails|fail)\\b");
+    private static final Pattern MARKED_FAIL = Pattern.compile("(?i)[-–—|:]\\s*fail(ed)?\\s*$");
     private static final Pattern BATCH = Pattern.compile(
             "(?i)\\b(?:batch|lot)\\s*(?:no\\b\\.?|number)\\s*[:\\-]?\\s*([A-Z0-9/\\-]*\\d[A-Z0-9/\\-]*)");
     private static final Pattern BATCH_SIZE = Pattern.compile(
@@ -81,15 +97,20 @@ public class CoaAnalysisService {
             if (declared != null) certificate.put("declaredResult", declared.toUpperCase());
 
             for (PdfTextExtractionService.Row row : page.getRows()) {
-                Map<String, Object> result = evaluate(row);
-                tag(result, certificate, page.getNumber());
-                rows.add(result);
+                for (Map<String, Object> result : solubility(row)) {
+                    if (page.isScanned()) verifyOcr(result, row);
+                    tag(result, certificate, page.getNumber());
+                    rows.add(result);
+                }
             }
             // Never let a page disappear silently.
-            if (page.getRows().isEmpty()) {
+            // A signature or notes page is fine; a page that mentions limits but gave no rows is not.
+            boolean expectsTable = page.isScanned() || pages.size() == 1
+                    || page.getText().matches("(?is).*\\b(NMT|NLT|specification|not more than|not less than)\\b.*");
+            if (page.getRows().isEmpty() && expectsTable) {
                 Map<String, Object> missing = item("Page " + page.getNumber(), "Not identified", "Not identified",
                         "REVIEW", page.isScanned()
-                                ? "Scanned page: table values are not read automatically. Check it by eye."
+                                ? "Scanned page: no results table could be read. Check it by eye."
                                 : "No results table was recognised on this page.");
                 tag(missing, certificate, page.getNumber());
                 rows.add(missing);
@@ -142,13 +163,84 @@ public class CoaAnalysisService {
         String unit = "";
     }
 
+    /** One row per solvent when a solubility cell lists several. */
+    private List<Map<String, Object>> solubility(PdfTextExtractionService.Row row) {
+        List<String> specs = phrases(norm(row.getSpecification()));
+        // Split only if nothing else is left in the cell, so no text can vanish.
+        String leftover = SOLUBILITY.matcher(norm(row.getSpecification())).replaceAll("").replaceAll("(?i)\\band\\b|[\\s,;.]", "");
+        if (specs.size() < 2 || !leftover.isEmpty()) return List.of(evaluate(row));
+
+        String all = norm(row.getResult());
+        boolean verdict = all.matches("(?i)(complies|conforms|passes|passed|pass)\\.?");
+        List<String> results = phrases(all);
+        // One verdict per line, e.g. "Complies Complies Complies", follows the order of the specifications.
+        List<String> verdicts = new ArrayList<>();
+        Matcher each = VERDICT.matcher(all);
+        while (each.find()) verdicts.add(each.group());
+        boolean stacked = verdicts.size() == specs.size() && VERDICT.matcher(all).replaceAll("").matches("[\\s.,;]*");
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String spec : specs) {
+            String solvent = solvent(spec);
+            String result = stacked ? verdicts.get(out.size()) : verdict ? all : results.stream().filter(r -> solvent(r).equals(solvent))
+                    .findFirst().orElse("");
+            String name = "Solubility - " + spec.replaceFirst("(?i)^.*?soluble\\s+in\\s+", "");
+            out.add(evaluate(new PdfTextExtractionService.Row("", name, spec, result)));
+        }
+        return out;
+    }
+
+    private static List<String> phrases(String text) {
+        List<String> found = new ArrayList<>();
+        Matcher m = SOLUBILITY.matcher(text);
+        while (m.find()) found.add(m.group().trim());
+        return found;
+    }
+
+    private static String solvent(String phrase) {
+        return clean(phrase.replaceFirst("(?i)^.*?soluble\\s+in\\s+", ""));
+    }
+
+    /** OCR can misread digits, so doubtful rows are never decided automatically. */
+    private static void verifyOcr(Map<String, Object> result, PdfTextExtractionService.Row row) {
+        boolean lostDecimal = (row.getSpecification() + " " + row.getResult()).matches(".*(?<![\\d.,/-])0\\d.*");
+        if (row.getConfidence() < 70 || lostDecimal) {
+            result.put("status", "REVIEW");
+            result.put("explanation", "Low-confidence OCR reading; check this row against the scan.");
+        } else {
+            result.put("explanation", result.get("explanation") + " Read by OCR; confirm against the scan.");
+        }
+    }
+
+    /** A FAIL printed by the laboratory is never turned into PASS. */
     private Map<String, Object> evaluate(PdfTextExtractionService.Row row) {
+        Map<String, Object> out = compare(row);
+        if (!MARKED_FAIL.matcher(norm(row.getResult())).find()) return out;
+        if (out.get("status").equals("PASS")) {
+            out.put("status", "REVIEW");
+            out.put("explanation", "The certificate marks this FAIL but the values appear to comply. Check it.");
+        } else if (out.get("status").equals("REVIEW")) {
+            out.put("status", "FAIL");
+            out.put("explanation", "The certificate itself marks this result as FAIL.");
+        }
+        return out;
+    }
+
+    private Map<String, Object> compare(PdfTextExtractionService.Row row) {
         String label = row.getName();
         String section = row.getSection().replaceFirst("^[A-Z]\\.\\s*", "").replaceFirst("\\s*\\(.*\\)$", "");
-        if (label.matches("(?i)^(Test|Result)\\b.*") && !section.isEmpty()) label = section + " - " + label;
+        if (!section.isEmpty() && (label.matches("(?i)^(Test|Result)\\b.*") || label.length() <= 2)) {
+            label = section + " - " + label;
+        }
 
         String spec = norm(row.getSpecification());
         String result = norm(row.getResult());
+        if (result.isEmpty()) {
+            Matcher merged = MERGED.matcher(VERDICT_SUFFIX.matcher(spec).replaceFirst(""));
+            if (merged.matches()) {
+                spec = merged.group(1).trim();
+                result = merged.group(merged.groupCount()).trim();
+            }
+        }
         String name = canonical(label);
         String shownSpec = spec.isEmpty() ? "Not identified" : spec;
         String shownResult = result.isEmpty() ? "Not identified" : result;
@@ -157,23 +249,41 @@ public class CoaAnalysisService {
             return item(label, shownSpec, shownResult, "REVIEW", "The specification or result cell is empty.");
         }
 
+        // The certificate's own verdict must not hide the measured value.
+        String measured = VERDICT_SUFFIX.matcher(result).replaceFirst("")
+                .replaceAll("(?i)\\s*\\(?\\bon\\s+(the\\s+)?(dried|anhydrous|as[ -]is)\\s+(basis|substance)\\b\\)?", "").trim();
+
         // Pass/fail wording
         String words = result.toLowerCase().replaceAll("[^a-z ]", " ").trim();
-        if (words.matches(".*\\b(not|fail|fails|failed)\\b.*(compl|conform|pass).*") || words.matches("fails?|failed")) {
-            return item(label, shownSpec, shownResult, "FAIL", "The certificate reports this test as not met.");
-        }
-        if (words.matches("((complies|conforms|passes|passed|pass)\\s*)+")) {
-            return item(label, shownSpec, shownResult, "PASS", "Verdict as declared on the certificate.");
+        if (!measured.matches(".*\\d.*")) {
+            if (words.matches(".*\\b(not|non|fail|fails|failed)\\b.*(compl|conform|pass|concordant).*") || words.matches("fails?|failed")) {
+                return item(label, shownSpec, shownResult, "FAIL", "The certificate reports this test as not met.");
+            }
+            if (words.matches("((complies|conforms|passes|passed|pass)\\s*)+")) {
+                return item(label, shownSpec, shownResult, "PASS", "Verdict as declared on the certificate.");
+            }
         }
 
-        Matcher value = VALUE.matcher(result);
-        if (!value.matches()) {
-            if (result.matches("(?i)not detected|n\\.?d\\.?")) {
-                Spec limits = limits(spec);
-                boolean ok = limits != null && limits.max != null && limits.min == null;
-                return item(label, shownSpec, shownResult, ok ? "PASS" : "REVIEW",
-                        ok ? "Not detected against an upper limit." : "Cannot compare 'Not Detected' with this limit.");
-            }
+        if (measured.matches("(?i)(not detected|n\\.?d\\.?|bdl|below detection limit)")) {
+            Spec limits = limits(spec);
+            boolean ok = limits != null && limits.max != null && limits.min == null;
+            return item(label, shownSpec, shownResult, ok ? "PASS" : "REVIEW",
+                    ok ? "Not detected against an upper limit." : "Cannot compare 'Not Detected' with this limit.");
+        }
+
+        Matcher value = VALUE.matcher(measured);
+        Matcher range = RANGE_RESULT.matcher(measured);
+        String sign = null, unit;
+        double low, high;
+        if (value.matches()) {
+            sign = value.group(1);
+            low = high = Double.parseDouble(value.group(2));
+            unit = unit(value.group(3));
+        } else if (range.matches()) { // e.g. a melting range: both ends must comply
+            low = Double.parseDouble(range.group(1));
+            high = Double.parseDouble(range.group(3));
+            unit = unit(range.group(4) != null ? range.group(4) : range.group(2));
+        } else {
             boolean same = variants(spec).contains(clean(result));
             return item(label, shownSpec, shownResult, same ? "PASS" : "REVIEW",
                     same ? "Description matches the specification." : "Wording differs; compare by eye.");
@@ -183,10 +293,6 @@ public class CoaAnalysisService {
         if (s == null) {
             return item(label, shownSpec, shownResult, "REVIEW", "No numeric limit could be read.");
         }
-        String sign = value.group(1);
-        double actual = Double.parseDouble(value.group(2));
-        String unit = unit(value.group(3));
-
         if (!base(s.unit).equals(base(unit))) {
             return item(label, shownSpec, shownResult, "REVIEW",
                     "Unit missing or different (specification '" + s.unit + "', result '" + unit + "').");
@@ -194,11 +300,12 @@ public class CoaAnalysisService {
         if (s.min != null && s.max != null && s.min > s.max) {
             return item(label, shownSpec, shownResult, "REVIEW", "Lower limit is above upper limit.");
         }
-        for (Double n : new Double[]{actual, s.min, s.max}) {
+        for (Double n : new Double[]{low, high, s.min, s.max}) {
             if (n == null) continue;
             if (name.equals("pH") && n > 14) {
                 return item(label, shownSpec, shownResult, "REVIEW", "pH must be between 0 and 14.");
             }
+            // Recovery-type values may exceed 100%.
             if (base(unit).equals("%") && n > (name.equals("Assay") ? 120 : 100)) {
                 return item(label, shownSpec, shownResult, "REVIEW", "Impossible percentage.");
             }
@@ -206,46 +313,62 @@ public class CoaAnalysisService {
 
         if (sign != null) {
             // "<x" means the true value is below x, so it meets an upper limit of x or more.
-            boolean ok = sign.equals("<") && s.max != null && s.min == null && actual <= s.max;
+            boolean ok = sign.equals("<") && s.max != null && s.min == null && low <= s.max;
             return item(label, shownSpec, shownResult, ok ? "PASS" : "REVIEW",
                     ok ? "Reported bound is within the upper limit." : "A bound result cannot settle this limit.");
         }
 
-        boolean ok = (s.min == null || (s.strictMin ? actual > s.min : actual >= s.min))
-                && (s.max == null || (s.strictMax ? actual < s.max : actual <= s.max));
+        boolean ok = (s.min == null || (s.strictMin ? low > s.min : low >= s.min))
+                && (s.max == null || (s.strictMax ? high < s.max : high <= s.max));
         return item(label, shownSpec, shownResult, ok ? "PASS" : "FAIL",
-                name + " " + shownResult + (ok ? " meets " : " is outside ") + shownSpec + ".");
+                label + " " + shownResult + (ok ? " meets " : " is outside ") + shownSpec + ".");
     }
 
     private Spec limits(String text) {
+        // "must not be greater than" is an upper limit, not "greater than".
+        text = text.replaceAll("(?i)\\bnot\\s+be\\s+(more|greater|less)\\s+than\\b", "not $1 than")
+                .replaceAll("(?i)\\b(?:(?:must|should|shall|does)\\s+)?not\\s+(?:to\\s+)?exceed(?:s|ing)?\\b", "NMT");
         Spec s = new Spec();
-        Matcher range = RANGE.matcher(text);
-        if (range.find()) {
-            s.min = Double.parseDouble(range.group(1));
-            s.max = Double.parseDouble(range.group(3));
-            s.unit = unit(range.group(4) != null ? range.group(4) : range.group(2));
-            return s;
-        }
         // Handles one limit, or two: "NLT 9.0 % and NMT 12.0 %".
         Matcher limit = LIMIT.matcher(text);
         while (limit.find()) {
             String op = limit.group(1).toLowerCase();
             double n = Double.parseDouble(limit.group(2));
-            if (op.equals("nlt") || op.startsWith("not less") || op.startsWith("min") || op.startsWith(">")) {
+            if (op.equals("nlt") || op.startsWith("not less") || op.startsWith("min") || op.startsWith(">")
+                    || op.startsWith("more") || op.startsWith("greater")) {
                 s.min = n;
-                s.strictMin = op.equals(">");
+                s.strictMin = op.equals(">") || op.startsWith("more") || op.startsWith("greater");
             } else {
                 s.max = n;
-                s.strictMax = op.equals("<");
+                s.strictMax = op.equals("<") || op.startsWith("less");
             }
             if (limit.group(3) != null) s.unit = unit(limit.group(3));
         }
-        return s.min == null && s.max == null ? null : s;
+        if (s.min != null || s.max != null) return s;
+
+        Matcher range = BETWEEN.matcher(text);
+        if (!range.find()) range = RANGE.matcher(text);
+        if (range.reset().find()) {
+            s.min = Double.parseDouble(range.group(1));
+            s.max = Double.parseDouble(range.group(3));
+            s.unit = unit(range.group(4) != null ? range.group(4) : range.group(2));
+            return s;
+        }
+        Matcher around = PLUS_MINUS.matcher(text);
+        if (around.find()) {
+            java.math.BigDecimal middle = new java.math.BigDecimal(around.group(1));
+            java.math.BigDecimal delta = new java.math.BigDecimal(around.group(3));
+            s.min = middle.subtract(delta).doubleValue();
+            s.max = middle.add(delta).doubleValue();
+            s.unit = unit(around.group(4) != null ? around.group(4) : around.group(2));
+            return s;
+        }
+        return null;
     }
 
     private static Map<String, Object> item(String label, String spec, String result, String status, String why) {
         Map<String, Object> r = new LinkedHashMap<>();
-        r.put("parameter", canonical(label));
+        r.put("parameter", label); // shown as printed, so "Loss on drying" is not renamed "Moisture"
         r.put("canonicalParameter", canonical(label));
         r.put("labelOnCoa", label);
         r.put("specification", spec);
@@ -290,7 +413,9 @@ public class CoaAnalysisService {
     }
 
     private static String norm(String s) {
-        return s.replace('\u00A0', ' ').replace('−', '-').replace('–', '-').replace('—', '-')
+        return s.replaceAll("(?<![\\d.,])([1-9]\\d{0,2}),(?=\\d{3}(?!\\d))", "$1") // 1,000 -> 1000
+                .replaceAll("(?i)(°|º|˚|\\bdeg\\.?)\\s*C\\b", "°C")
+                .replace('\u00A0', ' ').replace('−', '-').replace('–', '-').replace('—', '-')
                 .replace("≤", "<=").replace("≥", ">=").replaceAll("\\s+", " ").trim();
     }
 

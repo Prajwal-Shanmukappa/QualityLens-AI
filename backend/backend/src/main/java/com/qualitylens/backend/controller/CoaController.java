@@ -55,7 +55,7 @@ public class CoaController {
 
             String aiSummary;
             try {
-                aiSummary = geminiService.analyzeText(extraction.getText());
+                aiSummary = geminiService.summarize(extraction.getText(), analysis);
             } catch (Exception e) {
                 aiSummary = "AI summary is unavailable. The rule-based results are unaffected.";
             }

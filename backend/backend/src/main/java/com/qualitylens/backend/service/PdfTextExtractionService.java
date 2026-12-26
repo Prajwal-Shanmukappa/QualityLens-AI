@@ -1,5 +1,6 @@
 package com.qualitylens.backend.service;
 
+import net.sourceforge.tess4j.ITessAPI;
 import net.sourceforge.tess4j.Tesseract;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
 /**
  * Embedded text first. Table cells are assigned to columns from the header row, so
  * "Result | Specification" and "Specification | Result" layouts both work.
- * OCR is used only for the letterhead and for pages with no embedded text.
+ * Scanned pages are OCRed with word positions and go through the same column logic.
  */
 @Service
 public class PdfTextExtractionService {
@@ -54,7 +55,7 @@ public class PdfTextExtractionService {
             PDFRenderer renderer = new PDFRenderer(document);
             List<Page> pages = new ArrayList<>();
             StringBuilder text = new StringBuilder();
-            double[] columns = null;
+            Columns columns = null;
             int ocrPages = 0;
 
             for (int number = 1; number <= pageCount; number++) {
@@ -66,18 +67,19 @@ public class PdfTextExtractionService {
                 boolean scanned = pageText.replaceAll("\\s", "").length() < MIN_EMBEDDED_CHARS;
                 List<Row> rows = new ArrayList<>();
 
+                List<Line> lines;
                 if (scanned) {
                     ocrPages++;
-                    pageText = ocr(renderer, number - 1, 1.0, 3);
+                    List<Word> words = ocrWords(renderer, number - 1);
+                    lines = group(words, 4);
+                    pageText = plainText(lines);
                 } else {
-                    List<Line> lines = stripper.lines();
-                    double[] found = findColumns(lines);
-                    // A continuation page has no header of its own.
-                    if (found != null || !pageText.contains("Certificate of Analysis")) {
-                        if (found != null) columns = found;
-                        if (columns != null) rows = readTable(lines, columns, found != null);
-                    }
+                    lines = stripper.lines();
                 }
+                Columns found = findColumns(lines);
+                if (found != null) columns = found;
+                // A continuation page has no header of its own, so the last one is reused.
+                if (columns != null) rows = readTable(lines, columns, found != null);
                 pages.add(new Page(number, pageText, scanned, rows));
                 text.append(pageText).append('\n');
             }
@@ -94,32 +96,69 @@ public class PdfTextExtractionService {
 
     // ---------- table ----------
 
-    /** x positions of the name, result and specification headers, or null if this is not the header. */
-    private double[] findColumns(List<Line> lines) {
+    private static final class Column {
+        final String role; // name, spec, result, unit, ignore
+        final double x, end;
+        Column(String role, double x, double end) { this.role = role; this.x = x; this.end = end; }
+    }
+
+    private static final class Columns {
+        final List<Column> list;
+        final double y;
+        Columns(List<Column> list, double y) { this.list = list; this.y = y; }
+    }
+
+    private static String role(String word) {
+        String t = word.toLowerCase().replaceAll("[^a-z]", "");
+        if (t.matches("tests?|parameters?|characteristics?")) return "name";
+        if (t.matches("results?|observed|observations?")) return "result";
+        if (t.matches("specifications?|standards?|limits?|acceptance|requirements?")) return "spec";
+        if (t.matches("units?|uom")) return "unit";
+        if (t.matches("status|remarks?|compliance|methods?|reference|verdict|inference")) return "ignore";
+        return null;
+    }
+
+    /** Column positions from the header row, or null if no line is a header. */
+    private Columns findColumns(List<Line> lines) {
         for (Line line : lines) {
-            double name = -1, result = -1, spec = -1;
+            List<Column> found = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            // Group header words into cells first: "Test Method" is one cell, not a name column.
+            List<List<Word>> cells = new ArrayList<>();
             for (Word w : line.words) {
-                String t = w.text.toLowerCase();
-                if (name < 0 && t.matches("tests?|parameters?")) name = w.x;
-                if (result < 0 && t.matches("results?") && w.x > name + 40) result = w.x;
-                if (spec < 0 && t.matches("specifications?|standard|limits?|acceptance") && w.x > name + 40) spec = w.x;
+                List<Word> last = cells.isEmpty() ? null : cells.get(cells.size() - 1);
+                if (last == null || w.x - last.get(last.size() - 1).end > 8) cells.add(last = new ArrayList<>());
+                last.add(w);
             }
-            if (name >= 0 && result > 0 && spec > 0) {
-                return new double[]{name, result, spec, line.y};
+            for (List<Word> cell : cells) {
+                List<String> roles = new ArrayList<>();
+                for (Word w : cell) roles.add(role(w.text));
+                String r = roles.contains("ignore") ? "ignore"
+                        : roles.contains("result") ? "result"
+                        : roles.contains("spec") ? "spec"
+                        : roles.contains("name") ? "name"
+                        : roles.contains("unit") ? "unit" : null;
+                if (r == null || (!r.equals("ignore") && !seen.add(r))) continue;
+                found.add(new Column(r, cell.get(0).x, cell.get(cell.size() - 1).end));
+            }
+            if (seen.containsAll(List.of("name", "result", "spec"))) {
+                found.sort(Comparator.comparingDouble(c -> c.x));
+                return new Columns(found, line.y);
             }
         }
         return null;
     }
 
-    private List<Row> readTable(List<Line> lines, double[] columns, boolean hasHeader) {
+    private List<Row> readTable(List<Line> lines, Columns columns, boolean hasHeader) {
         List<Cells> body = new ArrayList<>();
         double lastY = -1;
         for (Line line : lines) {
-            if (hasHeader && line.y <= columns[3] + 1) continue;
+            if (hasHeader && line.y <= columns.y + 1) continue;
             Cells cells = split(line, columns);
             String all = cells.join();
             if (all.isEmpty()) continue;
-            if (all.matches("(?i)^(test result|overall result|conclusion|remarks?|approved by|analy[sz]ed by|checked by).*")) break;
+            if (all.matches("(?i)^(test result\\s*:|overall result|conclusion|remarks?\\s*:|note\\s*:|approved by|analy[sz]ed by|checked by|prepared by|reviewed by|authori[sz]ed).*")) break;
+            if (all.matches("(?i).*(\\bwww\\.|@[a-z0-9-]+\\.|\\b(phone|tel|fax|e-?mail|address|gstin)\\b\\s*[:.]).*")) continue;
             if (lastY >= 0 && line.y - lastY > 45) break; // footer
             lastY = line.y;
             body.add(cells);
@@ -157,34 +196,62 @@ public class PdfTextExtractionService {
         List<Row> out = new ArrayList<>();
         String section = "";
         for (Cells c : rows) {
-            if (c.result.isEmpty() && c.spec.isEmpty()) {
+            if (c.result.isEmpty() && c.spec.isEmpty()
+                    && !c.name.matches("(?i)^(impurity\\s+\\S+|unspecified.*|total impurit.*|loss on drying|sulph?ated ash|assay.*|bulk density|retained on.*|pH|solubility|description)$")) {
                 section = c.name; // "Identification", "Melting Point", ...
             } else {
-                out.add(new Row(section, c.name, c.spec, c.result));
+                out.add(new Row(section, c.name, c.spec, c.result, c.confidence));
             }
         }
         return out;
     }
 
-    private Cells split(Line line, double[] columns) {
-        boolean resultFirst = columns[1] < columns[2];
-        double second = Math.min(columns[1], columns[2]) - 6;
-        double third = Math.max(columns[1], columns[2]) - 6;
-        StringBuilder[] cell = {new StringBuilder(), new StringBuilder(), new StringBuilder()};
-        int column = 0;
-        double end = -100;
+    private Cells split(Line line, Columns columns) {
+        double nameX = 0;
+        for (Column c : columns.list) if (c.role.equals("name")) nameX = c.x;
+
+        // Words separated by a normal space stay together, unless the next one starts exactly at a column.
+        List<List<Word>> segments = new ArrayList<>();
         for (Word w : line.words) {
-            if (w.x < columns[0] - 6) continue; // serial numbers
-            // Text that runs on with a normal space stays in its cell, even past a boundary.
-            if (w.x - end > 6) column = w.x >= third ? 2 : w.x >= second ? 1 : 0;
-            end = w.end;
-            if (cell[column].length() > 0) cell[column].append(' ');
-            cell[column].append(w.text);
+            if (w.x < nameX - 6) continue; // serial numbers
+            List<Word> last = segments.isEmpty() ? null : segments.get(segments.size() - 1);
+            double gap = last == null ? 0 : w.x - last.get(last.size() - 1).end;
+            boolean atColumn = columns.list.stream().anyMatch(c -> Math.abs(c.x - w.x) < 1.5);
+            if (last == null || gap > 6 || (atColumn && gap > 1)) segments.add(last = new ArrayList<>());
+            last.add(w);
         }
+
         Cells cells = new Cells(line.y);
-        cells.name = cell[0].toString();
-        cells.result = cell[resultFirst ? 1 : 2].toString();
-        cells.spec = cell[resultFirst ? 2 : 1].toString();
+        for (List<Word> segment : segments) {
+            double start = segment.get(0).x;
+            double end = segment.get(segment.size() - 1).end;
+            Column best = null;
+            double distance = 20;
+            // Left aligned text matches a header's left edge, centred text its centre.
+            for (Column c : columns.list) {
+                double d = Math.min(Math.abs(start - c.x), Math.abs((start + end) / 2 - (c.x + c.end) / 2));
+                if (d < distance) { distance = d; best = c; }
+            }
+            if (best == null) {
+                for (Column c : columns.list) if (best == null || c.x <= start + 6) best = c;
+            }
+            StringBuilder text = new StringBuilder();
+            for (Word w : segment) {
+                if (w.text.equals("|")) continue; // table border read by OCR
+                text.append(w.text).append(' ');
+                cells.confidence = Math.min(cells.confidence, w.confidence);
+            }
+            String value = text.toString().trim();
+            switch (best.role) {
+                case "name": cells.name = (cells.name + " " + value).trim(); break;
+                case "spec": cells.spec = (cells.spec + " " + value).trim(); break;
+                case "result": cells.result = (cells.result + " " + value).trim(); break;
+                case "unit":
+                    if (cells.result.matches(".*\\d$")) cells.result += " " + value;
+                    break;
+                default: // status, remarks and method columns are never values
+            }
+        }
         return cells;
     }
 
@@ -209,16 +276,68 @@ public class PdfTextExtractionService {
         return new String[]{"Not detected", "none"};
     }
 
+    /** OCR words in PDF points, so scanned pages share the column logic of digital ones. */
+    private List<Word> ocrWords(PDFRenderer renderer, int pageIndex) throws IOException {
+        long started = System.currentTimeMillis();
+        BufferedImage image = renderer.renderImageWithDPI(pageIndex, OCR_DPI, ImageType.GRAY);
+        try {
+            double scale = 72.0 / OCR_DPI;
+            List<Word> words = new ArrayList<>();
+            for (net.sourceforge.tess4j.Word o : tesseract(3).getWords(image, ITessAPI.TessPageIteratorLevel.RIL_WORD)) {
+                String t = o.getText() == null ? "" : o.getText().trim();
+                if (t.isEmpty()) continue;
+                java.awt.Rectangle box = o.getBoundingBox();
+                Word w = new Word(box.x * scale, (box.y + box.height / 2.0) * scale);
+                w.end = (box.x + box.width) * scale;
+                w.text = t;
+                w.confidence = o.getConfidence();
+                words.add(w);
+            }
+            log.info("[COA] OCR words page={} ms={}", pageIndex + 1, System.currentTimeMillis() - started);
+            return words;
+        } catch (Exception e) {
+            throw new IOException("OCR failed on page " + (pageIndex + 1), e);
+        } finally {
+            image.flush();
+        }
+    }
+
+    private Tesseract tesseract(int mode) {
+        Tesseract tesseract = new Tesseract(); // not thread-safe
+        tesseract.setDatapath(TESSDATA_PATH);
+        tesseract.setLanguage("eng");
+        tesseract.setOcrEngineMode(1);
+        tesseract.setPageSegMode(mode);
+        return tesseract;
+    }
+
+    private static List<Line> group(List<Word> words, double tolerance) {
+        List<Word> sorted = new ArrayList<>(words);
+        sorted.sort(Comparator.comparingDouble(w -> w.y));
+        List<Line> lines = new ArrayList<>();
+        for (Word w : sorted) {
+            if (lines.isEmpty() || w.y - lines.get(lines.size() - 1).y > tolerance) lines.add(new Line(w.y));
+            lines.get(lines.size() - 1).words.add(w);
+        }
+        lines.forEach(l -> l.words.sort(Comparator.comparingDouble(w -> w.x)));
+        return lines;
+    }
+
+    private static String plainText(List<Line> lines) {
+        StringBuilder text = new StringBuilder();
+        for (Line line : lines) {
+            StringJoiner joined = new StringJoiner(" ");
+            line.words.forEach(w -> joined.add(w.text));
+            text.append(joined).append('\n');
+        }
+        return text.toString();
+    }
+
     private String ocr(PDFRenderer renderer, int pageIndex, double topFraction, int mode) throws IOException {
         long started = System.currentTimeMillis();
         BufferedImage image = renderer.renderImageWithDPI(pageIndex, OCR_DPI, ImageType.GRAY);
         try {
-            Tesseract tesseract = new Tesseract(); // not thread-safe
-            tesseract.setDatapath(TESSDATA_PATH);
-            tesseract.setLanguage("eng");
-            tesseract.setOcrEngineMode(1);
-            tesseract.setPageSegMode(mode);
-            String result = tesseract.doOCR(
+            String result = tesseract(mode).doOCR(
                     image.getSubimage(0, 0, image.getWidth(), (int) (image.getHeight() * topFraction)));
             log.info("[COA] OCR page={} area={} ms={}", pageIndex + 1, topFraction, System.currentTimeMillis() - started);
             return result == null ? "" : result;
@@ -237,6 +356,15 @@ public class PdfTextExtractionService {
 
         TableStripper() throws IOException {
             super();
+        }
+
+        /** Drops diagonal watermarks, whose letters would otherwise land inside table cells. */
+        @Override
+        protected void processTextPosition(TextPosition text) {
+            float along = Math.abs(text.getTextMatrix().getScaleX());
+            float slant = Math.abs(text.getTextMatrix().getShearY());
+            if (slant > 0.1f * along && along > 0.1f * slant) return;
+            super.processTextPosition(text);
         }
 
         @Override
@@ -259,15 +387,7 @@ public class PdfTextExtractionService {
         }
 
         List<Line> lines() {
-            List<Word> sorted = new ArrayList<>(words);
-            sorted.sort(Comparator.comparingDouble(w -> w.y));
-            List<Line> lines = new ArrayList<>();
-            for (Word w : sorted) {
-                if (lines.isEmpty() || w.y - lines.get(lines.size() - 1).y > 3) lines.add(new Line(w.y));
-                lines.get(lines.size() - 1).words.add(w);
-            }
-            lines.forEach(l -> l.words.sort(Comparator.comparingDouble(w -> w.x)));
-            return lines;
+            return group(words, 3);
         }
     }
 
@@ -275,6 +395,7 @@ public class PdfTextExtractionService {
         final double x, y;
         double end;
         String text = "";
+        double confidence = 100;
         Word(double x, double y) { this.x = x; this.y = y; this.end = x; }
     }
 
@@ -288,6 +409,7 @@ public class PdfTextExtractionService {
         final double y;
         double lastY;
         String name = "", result = "", spec = "";
+        double confidence = 100;
         Cells(double y) { this.y = y; this.lastY = y; }
         String join() { return (name + " " + result + " " + spec).trim(); }
         void add(Cells other) {
@@ -295,12 +417,18 @@ public class PdfTextExtractionService {
             result = (result + " " + other.result).trim();
             spec = (spec + " " + other.spec).trim();
             lastY = Math.max(lastY, other.y);
+            confidence = Math.min(confidence, other.confidence);
         }
     }
 
     public static class Row {
         private final String section, name, specification, result;
+        private final double confidence;
         public Row(String section, String name, String specification, String result) {
+            this(section, name, specification, result, 100);
+        }
+        public Row(String section, String name, String specification, String result, double confidence) {
+            this.confidence = confidence;
             this.section = section;
             this.name = name;
             this.specification = specification;
@@ -310,6 +438,8 @@ public class PdfTextExtractionService {
         public String getName() { return name; }
         public String getSpecification() { return specification; }
         public String getResult() { return result; }
+        /** Lowest OCR confidence in the row; 100 for embedded text. */
+        public double getConfidence() { return confidence; }
     }
 
     public static class Page {
