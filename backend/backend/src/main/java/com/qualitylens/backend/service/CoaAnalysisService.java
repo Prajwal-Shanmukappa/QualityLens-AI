@@ -228,7 +228,7 @@ public class CoaAnalysisService {
     private Map<String, Object> compare(PdfTextExtractionService.Row row) {
         String label = row.getName();
         String section = row.getSection().replaceFirst("^[A-Z]\\.\\s*", "").replaceFirst("\\s*\\(.*\\)$", "");
-        if (!section.isEmpty() && (label.matches("(?i)^(Test|Result)\\b.*") || label.length() <= 2)) {
+        if (!section.isEmpty() && (label.matches("(?i)^(Test|Result)\\b.*") || (label.length() <= 2 && !label.equalsIgnoreCase("pH")))) {
             label = section + " - " + label;
         }
 
