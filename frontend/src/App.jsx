@@ -14,6 +14,7 @@ import DocumentIntegrity from "./DocumentIntegrity";
 import CrossDocumentVerification from "./CrossDocumentVerification";
 import VerificationCenter from "./VerificationCenter";
 import RiskPrediction from "./RiskPrediction";
+import FssaiCompliance from "./FssaiCompliance";
 
 import "./App.css";
 
@@ -196,6 +197,9 @@ export default function App() {
             onNavigate={handleNavigation}
           />
         );
+
+      case "fssai":
+        return <FssaiCompliance onNavigate={handleNavigation} />;
 
       case "upload":
         return (

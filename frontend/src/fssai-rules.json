@@ -1,0 +1,385 @@
+[
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Moisture",
+  "aliases": [
+   "moisture",
+   "moisture content"
+  ],
+  "operator": "MAX",
+  "limit": 14.0,
+  "unit": "%",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Total ash",
+  "aliases": [
+   "total ash",
+   "ash"
+  ],
+  "operator": "MAX",
+  "limit": 2.0,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Ash insoluble in dilute HCl",
+  "aliases": [
+   "ash insoluble in dilute hcl",
+   "acid insoluble ash"
+  ],
+  "operator": "MAX",
+  "limit": 0.15,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Gluten",
+  "aliases": [
+   "gluten",
+   "dry gluten"
+  ],
+  "operator": "MIN",
+  "limit": 6.0,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Alcoholic acidity",
+  "aliases": [
+   "alcoholic acidity"
+  ],
+  "operator": "MAX",
+  "limit": 0.18,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Crude fibre",
+  "aliases": [
+   "crude fibre",
+   "crude fiber"
+  ],
+  "operator": "MAX",
+  "limit": 2.5,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Wheat Flour (Atta)",
+  "clause": "2.4.1(1)",
+  "parameter": "Uric acid",
+  "aliases": [
+   "uric acid"
+  ],
+  "operator": "MAX",
+  "limit": 100,
+  "unit": "mg/kg",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Maida",
+  "clause": "2.4.2(1)",
+  "parameter": "Moisture",
+  "aliases": [
+   "moisture",
+   "moisture content"
+  ],
+  "operator": "MAX",
+  "limit": 14.0,
+  "unit": "%",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Maida",
+  "clause": "2.4.2(1)",
+  "parameter": "Total ash",
+  "aliases": [
+   "total ash",
+   "ash"
+  ],
+  "operator": "MAX",
+  "limit": 1.0,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Maida",
+  "clause": "2.4.2(1)",
+  "parameter": "Ash insoluble in dilute HCl",
+  "aliases": [
+   "ash insoluble in dilute hcl",
+   "acid insoluble ash"
+  ],
+  "operator": "MAX",
+  "limit": 0.1,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Maida",
+  "clause": "2.4.2(1)",
+  "parameter": "Gluten",
+  "aliases": [
+   "gluten",
+   "dry gluten"
+  ],
+  "operator": "MIN",
+  "limit": 7.5,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Maida",
+  "clause": "2.4.2(1)",
+  "parameter": "Alcoholic acidity",
+  "aliases": [
+   "alcoholic acidity"
+  ],
+  "operator": "MAX",
+  "limit": 0.12,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Semolina (Suji/Rawa)",
+  "clause": "2.4.3",
+  "parameter": "Moisture",
+  "aliases": [
+   "moisture",
+   "moisture content"
+  ],
+  "operator": "MAX",
+  "limit": 14.5,
+  "unit": "%",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Semolina (Suji/Rawa)",
+  "clause": "2.4.3",
+  "parameter": "Total ash",
+  "aliases": [
+   "total ash",
+   "ash"
+  ],
+  "operator": "MAX",
+  "limit": 1.0,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Semolina (Suji/Rawa)",
+  "clause": "2.4.3",
+  "parameter": "Ash insoluble in dilute HCl",
+  "aliases": [
+   "ash insoluble in dilute hcl",
+   "acid insoluble ash"
+  ],
+  "operator": "MAX",
+  "limit": 0.1,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Semolina (Suji/Rawa)",
+  "clause": "2.4.3",
+  "parameter": "Gluten",
+  "aliases": [
+   "gluten",
+   "dry gluten"
+  ],
+  "operator": "MIN",
+  "limit": 6.0,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Semolina (Suji/Rawa)",
+  "clause": "2.4.3",
+  "parameter": "Alcoholic acidity",
+  "aliases": [
+   "alcoholic acidity"
+  ],
+  "operator": "MAX",
+  "limit": 0.15,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Semolina (Suji/Rawa)",
+  "clause": "2.4.3",
+  "parameter": "Uric acid",
+  "aliases": [
+   "uric acid"
+  ],
+  "operator": "MAX",
+  "limit": 100,
+  "unit": "mg/kg",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Besan",
+  "clause": "2.4.4",
+  "parameter": "Moisture",
+  "aliases": [
+   "moisture",
+   "moisture content"
+  ],
+  "operator": "MAX",
+  "limit": 12.0,
+  "unit": "%",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Besan",
+  "clause": "2.4.4",
+  "parameter": "Ash insoluble in dilute HCl",
+  "aliases": [
+   "ash insoluble in dilute hcl",
+   "acid insoluble ash"
+  ],
+  "operator": "MAX",
+  "limit": 0.3,
+  "unit": "%",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Besan",
+  "clause": "2.4.4",
+  "parameter": "Alcoholic acidity",
+  "aliases": [
+   "alcoholic acidity"
+  ],
+  "operator": "MAX",
+  "limit": 0.18,
+  "unit": "%",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Besan",
+  "clause": "2.4.4",
+  "parameter": "Protein",
+  "aliases": [
+   "protein"
+  ],
+  "operator": "MIN",
+  "limit": 20.0,
+  "unit": "%",
+  "dryBasis": true,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ },
+ {
+  "category": "Besan",
+  "clause": "2.4.4",
+  "parameter": "Uric acid",
+  "aliases": [
+   "uric acid"
+  ],
+  "operator": "MAX",
+  "limit": 100,
+  "unit": "mg/kg",
+  "dryBasis": false,
+  "regulation": "Food Safety and Standards (Food Products Standards and Food Additives) Regulations, 2011",
+  "version": "Chapter 2.4, Version 3 (04.11.2024)",
+  "sourceUrl": "https://fssai.gov.in/upload/uploadfiles/files/Chapter%202_4_Cereals%20and%20Cereal%20products(1).pdf",
+  "lastVerified": "2026-12-26"
+ }
+]

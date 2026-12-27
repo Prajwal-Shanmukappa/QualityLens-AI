@@ -31,6 +31,13 @@ const features = [
     color: "#f59e0b",
   },
   {
+    id: "fssai",
+    title: "FSSAI Compliance",
+    description: "Check food CoAs against FSSAI standards",
+    icon: "🍚",
+    color: "#16a34a",
+  },
+  {
     id: "trends",
     title: "Batch Trends",
     description: "Track historical quality performance",
