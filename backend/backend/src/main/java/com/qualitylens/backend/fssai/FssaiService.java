@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
@@ -119,6 +120,11 @@ public class FssaiService {
                 rows.add(new FssaiEvaluator.Row(r.getName(), r.getSpecification(), r.getResult(), r.getConfidence()));
             }
         }
+        if (rows.isEmpty() && !chosen.isEmpty()) {
+            rows.addAll(rowsFromText(text, rules(chosen)));
+        }
+        log.info("[FSSAI] rows={}, text length={}", rows.size(), text.length());
+
         Map<String, Object> result = FssaiEvaluator.evaluate(chosen.isEmpty() ? List.of() : rules(chosen), rows);
         if (chosen.isEmpty()) {
             result.put("overallStatus", FssaiEvaluator.REVIEW);
@@ -146,6 +152,49 @@ public class FssaiService {
 
     public Optional<FssaiCheck> result(String id) {
         return checkRepository.findById(id);
+    }
+
+    /** Backup reader: expects one test per line, starting with the parameter name. */
+    private static List<FssaiEvaluator.Row> rowsFromText(String text, List<FssaiRule> rules) {
+        Pattern limit = Pattern.compile("(?i)(not\\s+more\\s+than|not\\s+less\\s+than|\\bmaximum\\b|\\bminimum\\b|\\bmax\\b\\.?|\\bmin\\b\\.?|\\bNMT\\b|\\bNLT\\b|≤|≥|<=|>=)\\s*:?\\s*\\d+(\\.\\d+)?|\\d+(\\.\\d+)?\\s*(%|ppm|mg\\s*/\\s*kg)?\\s*\\(?\\b(max|min)\\b(?!\\.?\\s*:?\\s*\\d)\\.?\\)?");
+        Pattern number = Pattern.compile("(<\\s*)?(?<![\\w.])\\d+(\\.\\d+)?(?![\\w.])");
+        Pattern unit = Pattern.compile("(?i)%|ppm|mg\\s*/\\s*kg");
+        List<FssaiEvaluator.Row> found = new ArrayList<>();
+
+        for (String raw : text.split("\\R")) {
+            String line = raw.trim().replaceFirst("^\\d+[.)]?\\s+", "").replaceAll("(?i)hci", "HCl");
+            String lower = line.toLowerCase();
+
+            FssaiRule best = null;
+            int length = 0;
+            for (FssaiRule rule : rules) {
+                List<String> names = new ArrayList<>();
+                names.add(rule.parameter);
+                if (rule.aliases != null) names.addAll(rule.aliases);
+                for (String n : names) {
+                    if (n.length() > length && lower.startsWith(n.toLowerCase())) {
+                        best = rule;
+                        length = n.length();
+                    }
+                }
+            }
+            if (best == null) continue;
+
+            // In "12.5 Max 14.0", the number after Max must be the legal limit. Otherwise it is unclear.
+            Matcher between = Pattern.compile("\\d\\s*(?:%|ppm|mg\\s*/\\s*kg)?\\s*\\b(?:max|min)\\b\\.?\\s*:?\\s*(\\d+(?:\\.\\d+)?)")
+                    .matcher(lower);
+            boolean unclear = between.find() && Double.parseDouble(between.group(1)) != best.limit;
+
+            String rest = limit.matcher(line.substring(length)).replaceAll(" ");
+            List<String> values = new ArrayList<>();
+            Matcher m = number.matcher(rest.replaceAll("(%|ppm|mg\\s*/\\s*kg)", " $1 "));
+            while (m.find()) values.add(m.group());
+
+            Matcher u = unit.matcher(line);
+            String result = values.size() == 1 && !unclear ? values.get(0) + (u.find() ? " " + u.group() : "") : "";
+            found.add(new FssaiEvaluator.Row(best.parameter, line, result, 100));
+        }
+        return found;
     }
 
     private static boolean blank(String s) {
