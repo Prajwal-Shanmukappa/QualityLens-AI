@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -33,13 +32,38 @@ public class FssaiService {
     private final List<FssaiRule> builtIn;
 
     public FssaiService(FssaiRuleRepository ruleRepository, FssaiCheckRepository checkRepository,
-                        PdfTextExtractionService extractionService) throws IOException {
+                        PdfTextExtractionService extractionService) {
         this.ruleRepository = ruleRepository;
         this.checkRepository = checkRepository;
         this.extractionService = extractionService;
-        try (InputStream in = getClass().getResourceAsStream("/fssai-rules.json")) {
-            builtIn = new ObjectMapper().readValue(in, new TypeReference<List<FssaiRule>>() {});
+        this.builtIn = loadBuiltInRules();
+    }
+
+    /** Never stops the application: without a complete, valid file every FSSAI check is REVIEW. */
+    private static List<FssaiRule> loadBuiltInRules() {
+        try (InputStream in = FssaiService.class.getResourceAsStream("/fssai-rules.json")) {
+            if (in == null) {
+                log.warn("[FSSAI] fssai-rules.json is not in src/main/resources; no built-in rules loaded");
+                return List.of();
+            }
+            List<FssaiRule> rules = new ObjectMapper().readValue(in, new TypeReference<List<FssaiRule>>() {});
+            // A partly loaded standard could pass a product, so one bad entry rejects the file.
+            if (rules == null || !rules.stream().allMatch(FssaiService::usable)) {
+                log.warn("[FSSAI] fssai-rules.json has an incomplete rule; no built-in rules loaded");
+                return List.of();
+            }
+            log.info("[FSSAI] loaded {} built-in rules", rules.size());
+            return rules;
+        } catch (Exception e) {
+            log.warn("[FSSAI] could not read fssai-rules.json; no built-in rules loaded", e);
+            return List.of();
         }
+    }
+
+    private static boolean usable(FssaiRule r) {
+        return r != null && !blank(r.category) && !blank(r.parameter) && !blank(r.unit)
+                && !blank(r.lastVerified) && r.limit != null
+                && ("MAX".equals(r.operator) || "MIN".equals(r.operator));
     }
 
     /** Built-in verified rules, replaced by newer versions saved in MongoDB. */
@@ -48,6 +72,7 @@ public class FssaiService {
         builtIn.forEach(r -> rules.put(r.category + "|" + r.parameter, r));
         try {
             ruleRepository.findAll().stream()
+                    .filter(FssaiService::usable)
                     .sorted(Comparator.comparing((FssaiRule r) -> r.lastVerified))
                     .forEach(r -> rules.put(r.category + "|" + r.parameter, r));
         } catch (Exception e) {
