@@ -120,6 +120,7 @@ public class PdfTextExtractionService {
 
     /** Column positions from the header row, or null if no line is a header. */
     private Columns findColumns(List<Line> lines) {
+        Columns withoutSpec = null; // e.g. food reports: "Parameter | Result | Unit"
         for (Line line : lines) {
             List<Column> found = new ArrayList<>();
             Set<String> seen = new HashSet<>();
@@ -145,8 +146,13 @@ public class PdfTextExtractionService {
                 found.sort(Comparator.comparingDouble(c -> c.x));
                 return new Columns(found, line.y);
             }
+            // Used only if no line has a specification column.
+            if (withoutSpec == null && seen.containsAll(List.of("name", "result", "unit"))) {
+                found.sort(Comparator.comparingDouble(c -> c.x));
+                withoutSpec = new Columns(found, line.y);
+            }
         }
-        return null;
+        return withoutSpec;
     }
 
     private List<Row> readTable(List<Line> lines, Columns columns, boolean hasHeader) {
@@ -154,6 +160,8 @@ public class PdfTextExtractionService {
         double lastY = -1;
         for (Line line : lines) {
             if (hasHeader && line.y <= columns.y + 1) continue;
+            // Checked on the whole line: a footer label can start left of the first column.
+            if (!line.words.isEmpty() && line.words.get(0).text.matches("(?i)(remarks?|note):.*")) break;
             Cells cells = split(line, columns);
             String all = cells.join();
             if (all.isEmpty()) continue;
