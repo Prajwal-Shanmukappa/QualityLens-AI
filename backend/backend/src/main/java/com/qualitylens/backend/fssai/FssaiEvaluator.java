@@ -18,6 +18,7 @@ public final class FssaiEvaluator {
     public static Map<String, Object> evaluate(List<FssaiRule> rules, List<Row> rows) {
         List<Map<String, Object>> out = new ArrayList<>();
         Set<Row> used = new HashSet<>();
+        Double moisture = moisture(rules, rows);
 
         for (FssaiRule rule : rules) {
             List<Row> matches = rows.stream().filter(r -> matches(rule, r.name())).toList();
@@ -29,7 +30,7 @@ public final class FssaiEvaluator {
                 continue;
             }
             Row row = matches.get(0);
-            String[] verdict = compare(rule, row);
+            String[] verdict = compare(rule, row, moisture);
             out.add(line(rule.parameter, row.result(), rule, verdict[0], verdict[1]));
         }
         for (Row row : rows) {
@@ -50,7 +51,7 @@ public final class FssaiEvaluator {
         return summary;
     }
 
-    static String[] compare(FssaiRule rule, Row row) {
+    static String[] compare(FssaiRule rule, Row row, Double moisture) {
         String text = row.result() == null ? "" : row.result().trim();
         if (text.isEmpty()) return new String[]{REVIEW, "The result is missing."};
         if (row.confidence() < 70) return new String[]{REVIEW, "Low-confidence OCR reading; check the scan."};
@@ -60,11 +61,11 @@ public final class FssaiEvaluator {
         String unit = m.group(3).equals("%") ? "%" : "mg/kg"; // ppm equals mg/kg by mass
         if (!unit.equals(rule.unit)) return new String[]{REVIEW, "The unit differs from the rule (" + rule.unit + ")."};
         String context = (row.name() + " " + row.specification() + " " + text).toLowerCase();
-        if (rule.dryBasis && !context.matches("(?s).*\\bdry\\b.*")) {
-            return new String[]{REVIEW, "The limit is on a dry basis, but the certificate does not state the basis."};
-        }
         double value = Double.parseDouble(m.group(2));
         boolean max = rule.operator.equals("MAX");
+        if (rule.dryBasis && !context.matches("(?s).*\\bdry\\b.*")) {
+            return unstatedBasis(rule, text, value, m.group(1) != null, moisture);
+        }
         if (m.group(1) != null) {
             return max && value <= rule.limit
                     ? new String[]{OK, "Reported below a value that is within the maximum."}
@@ -73,6 +74,47 @@ public final class FssaiEvaluator {
         boolean ok = max ? value <= rule.limit : value >= rule.limit;
         return new String[]{ok ? OK : BAD, rule.parameter + " " + text + (ok ? " meets" : " fails")
                 + (max ? " the maximum of " : " the minimum of ") + rule.limit + " " + rule.unit + "."};
+    }
+
+    /**
+     * The result may be "as is" or already on a dry basis. A verdict is given only when both
+     * readings agree; dry value = as-is value / (1 - moisture).
+     */
+    private static String[] unstatedBasis(FssaiRule rule, String text, double value, boolean below, Double moisture) {
+        boolean max = rule.operator.equals("MAX");
+        Double dry = moisture == null ? null : value / (1 - moisture / 100);
+        String limit = (max ? " maximum of " : " minimum of ") + rule.limit + " " + rule.unit;
+        String converted = dry == null ? "" : String.format(Locale.ROOT, " (%.3f on a dry basis)", dry);
+
+        if (max && dry != null && dry <= rule.limit) {
+            return new String[]{OK, rule.parameter + " " + text + converted + " is within the" + limit
+                    + ", whether reported as is or on a dry basis."};
+        }
+        if (!below && max && value > rule.limit) {
+            return new String[]{BAD, rule.parameter + " " + text + " exceeds the" + limit + " on either basis."};
+        }
+        if (!below && !max && value >= rule.limit) {
+            return new String[]{OK, rule.parameter + " " + text + " meets the" + limit + " on either basis."};
+        }
+        if (!below && !max && dry != null && dry < rule.limit) {
+            return new String[]{BAD, rule.parameter + " " + text + converted + " is below the" + limit + "."};
+        }
+        return new String[]{REVIEW, "The limit is on a dry basis, but the certificate does not state the basis"
+                + converted + "."};
+    }
+
+    /** Moisture in percent, only if the certificate gives exactly one clear reading. */
+    private static Double moisture(List<FssaiRule> rules, List<Row> rows) {
+        for (FssaiRule rule : rules) {
+            if (!rule.parameter.equalsIgnoreCase("Moisture")) continue;
+            List<Row> found = rows.stream().filter(r -> matches(rule, r.name())).toList();
+            if (found.size() != 1 || found.get(0).confidence() < 70 || found.get(0).result() == null) return null;
+            Matcher m = VALUE.matcher(found.get(0).result().trim());
+            if (!m.matches() || m.group(1) != null || !"%".equals(m.group(3))) return null;
+            double value = Double.parseDouble(m.group(2));
+            return value < 100 ? value : null;
+        }
+        return null;
     }
 
     private static boolean matches(FssaiRule rule, String name) {
